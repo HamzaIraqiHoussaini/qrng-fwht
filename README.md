@@ -3,22 +3,70 @@
 [![CI](https://github.com/HamzaIraqiHoussaini/qrng-fwht/actions/workflows/ci.yml/badge.svg)](https://github.com/HamzaIraqiHoussaini/qrng-fwht/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-An end-to-end **Quantum True Random Number Generator (QRNG)**, **Fast Walsh-Hadamard Transform (FWHT) multi-qubit crosstalk auditor**, and **NIST SP 800-90A Hybrid Quantum CSPRNG** validated on IBM’s 156-qubit Heron r2 processor (`ibm_kingston`).
+An end-to-end **Quantum True Random Number Generator (QRNG)**, **Fast Walsh-Hadamard Transform (FWHT) multi-qubit crosstalk auditor**, and **NIST SP 800-90B/C RBG3 Hybrid Quantum Entropy Daemon** validated on IBM’s 156-qubit Heron r2 processors (`ibm_kingston` & `ibm_fez`).
 
-```text
-IBM Quantum QPU (Y-basis / Walsh-W3 Filter / Porter-Thomas RCS)
-       │
-       ▼  Disjoint 50/50 split (prevents audit-reuse bias)
-┌──────────────────────────────┐     ┌──────────────────────────────────┐
-│ Audit Split                  │     │ Production Split                 │
-│ • Exact O(n 2^n) FWHT        │────▶│ • FFT Toeplitz GF(2) Extractor   │
-│ • Connected Cumulants κ2, κ3 │     │   (Leftover Hash Lemma ε ≤ 2^-64)│
-│ • Clopper-Pearson H∞ bound   │     │ • SHA-256 Tamper-Evident Receipt │
-└──────────────────────────────┘     └──────────────┬───────────────────┘
-                                                    ▼
-                       QuantumRandom (strict) / QuantumCSPRNG (HMAC-SHA256-DRBG)
-                       Drop-in Python `random.Random` replacement + `qrng` CLI
-```
+![Audited Quantum Entropy Extraction & Multi-Chip Crosstalk Spectroscopy on IBM Heron QPUs](docs/figures/qrng_fwht_fig1.png)
+
+---
+
+## For Cybersecurity Practitioners & Cryptographic Engineers
+
+### Does `qrng-fwht` replace RSA?
+**Short answer — be precise about the layer:**
+- **Algorithm layer:** `qrng-fwht` does **not** replace the RSA mathematical primitive itself; **Post-Quantum Cryptography (NIST FIPS 203 ML-KEM / Kyber, FIPS 204 ML-DSA)** replaces RSA against future quantum computers running Shor’s algorithm.
+- **Entropy / Key-Generation layer (what `qrng-fwht` replaces & hardens):** Every classical **RSA-2048/4096**, **TLS/X.509**, **SSH Ed25519**, **WireGuard**, and **Post-Quantum ML-KEM** key is only as strong as the randomness that generated it. Weak, biased, or cloned-VM RNGs cause catastrophic real-world breaks (e.g. [Heninger et al. 2012](https://factorable.net/) Batch-GCD shared-prime RSA factoring, or distorted LWE error polynomials in ML-KEM). `qrng-fwht` replaces unaudited RNG seeding with **physically audited, Toeplitz-extracted quantum entropy mixed with your OS CSPRNG**.
+
+| Security Threat | Raw / Unaudited RNG (or Raw QPU) | `qrng-fwht` (`SP 800-90B/C RBG3`) |
+| :--- | :--- | :--- |
+| **Shared-prime RSA factoring (Batch-GCD)** | Vulnerable under low-entropy / VM-snapshot RNGs | **Immune** (`0%` factored in live lab) — atomic zero-reuse pool + `HKDF(Q \|\| OS \|\| K_host)` |
+| **Biased QPU readout hurting PQC (ML-KEM $\text{CBD}_2$)** | **FAIL** ($\chi^2 = 634.7, p = 4.8\times 10^{-136}$ at $p_1 = 0.646$) | **PASS** ($\chi^2 = 3.13, p = 0.54$) via disjoint FWHT + FFT Toeplitz ($\varepsilon \le 2^{-64}$) |
+| **Cloud QPU provider logs / compromises shots** | Cloud operator can replay raw measurements | **Mitigated** — `K_host` (`chmod 0600`) + OS CSPRNG never leave your host; security never drops below OS CSPRNG |
+| **Stuck / degraded hardware channel** | Silent biased output | **Fail-closed** — SP 800-90B RCT/APT auto-drops degraded qubits (79/80 pass on `ibm_kingston`) & returns `HTTP 503` if pool empties |
+| **Audit / compliance provenance** | "Trust the black box" | **Verifiable** — SHA-256 hardware receipts + Ed25519 hash-chained `/v1/ledger` + `.keyreceipt.json` (public fingerprints only) |
+
+### 5 Practical Cybersecurity Workflows (Copy-Paste)
+
+1. **Generate Quantum-Seeded RSA-4096 Keys with Constant-Time OpenSSL / Go / Rust / C**
+   *(Uses production constant-time crypto libraries for prime/key math, seeded directly from `qrng-fwht` so there are zero timing side channels.)*
+   ```bash
+   # Start local fail-closed RBG3 daemon (supports QRNG_API_KEY Bearer auth)
+   qrng serve --pool ~/.qrng_fwht/default.qpool.json --port 8742 --auto-refill
+
+   # OpenSSL 3 RSA-4096 seeded via /v1/seed (writes encrypted/restricted key + scrubs seed)
+   ./examples/openssl_quantum_rsa.sh
+
+   # Or C11 + OpenSSL EVP_RSA_gen / Go crypto/rsa / Rust rsa crate:
+   # See clients/c/example_openssl_rsa.c, examples/go_rsa_client.go, clients/rust/examples/rsa_keygen.rs
+   ```
+
+2. **Generate Post-Quantum (NIST FIPS 203 ML-KEM-768/1024), SSH, WireGuard & API Keys**
+   ```bash
+   qrng keygen ml-kem      --server http://127.0.0.1:8742 --param-set 768
+   qrng keygen ssh-ed25519 --server http://127.0.0.1:8742 --out ~/.ssh/id_ed25519_quantum
+   qrng keygen wireguard   --server http://127.0.0.1:8742
+   qrng keygen rsa         --server http://127.0.0.1:8742 --bits 4096 --out ./ca_root_rsa4096
+   qrng keygen api-key     --server http://127.0.0.1:8742 --prefix prod_sec_
+   ```
+
+3. **Run the Interactive Weak-RNG Attack Lab (Red/Blue Team Demo)**
+   ```bash
+   # Live demo: factors weak-RNG RSA keys via Batch-GCD in milliseconds while qrng-fwht keys resist,
+   # and measures raw biased QPU vs. Toeplitz-extracted NIST FIPS 203 ML-KEM CBD_2 chi-square failure:
+   qrng crypto-lab --server http://127.0.0.1:8742
+   ```
+
+4. **Verify Hardware Receipts & Ed25519 Hash-Chained Reseed Ledger (Forensics / Compliance)**
+   ```bash
+   qrng verify ~/.qrng_fwht/default.qreceipt.json
+   curl -s http://127.0.0.1:8742/v1/ledger | python3 -m json.tool
+   ```
+
+5. **Run as a Hardened Container / Sidecar Daemon**
+   ```bash
+   # Runs as non-root `qrng` user, strict `chmod 0700 /data`, POSIX flock zero-reuse locking,
+   # CSP/nosniff/DENY headers, fail-closed HTTP 503 on pool exhaustion
+   QRNG_API_KEY="$(openssl rand -hex 32)" docker compose up -d
+   ```
 
 ---
 
@@ -254,26 +302,36 @@ Full reproducible benchmark summary & public receipt (no private entropy): [`exp
 ```text
 qrng_fwht/
 ├── fwht_audit.py       # Exact O(n 2^n) FWHT, connected cumulants κ2/κ3, Clopper-Pearson H∞
+├── wide_harvest.py     # Wide-chip (80-120q x R rounds) partitioned FWHT + vectorized cross-block audit
 ├── health_tests.py     # NIST SP 800-90B §4.4 continuous RCT & APT health tests + channel gating
 ├── spectroscopy.py     # Chip-wide heavy-hex T-junction tiler & parallel Walsh-W3 spectroscopy
 ├── toeplitz_fft.py     # O(N log N) FFT Toeplitz extractor over GF(2) (Leftover Hash Lemma)
 ├── quantum_source.py   # Y-basis QRNG, Porter-Thomas RCS, Linear XEB, Aer & IBM SamplerV2
 ├── quantum_random.py   # Strict QuantumRandom(random.Random) drop-in replacement
-├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG), atomic pool & SHA-256 Receipts
+├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG), flock atomic pool & Receipts
 ├── server.py           # Fail-closed RBG3 QEaaS HTTP daemon, HKDF, auto-refill & Ed25519 ledger
 ├── dashboard.py        # Self-contained live local Web Dashboard UI served at GET /
 ├── everyday.py         # Everyday SSH Ed25519, WireGuard, AES-256, passphrases & DP mechanisms
 ├── crypto_lab.py       # Audited RSA-2048/4096, NIST FIPS 203 ML-KEM & Batch-GCD / CBD bias lab
-└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp, crypto-lab, install-service
+└── cli.py              # `qrng` CLI: setup, budget, harvest, verify, status, gen, serve, keygen, dp, crypto-lab
+clients/
+├── c/                  # Single-header POSIX C11 SDK (qrng_fwht.h) + OpenSSL 3 EVP_RSA_gen example
+├── cpp/                # Header-only C++17 UniformRandomBitGenerator (qrng_fwht.hpp)
+└── rust/               # `qrng-fwht-client` crate (RngCore + CryptoRng + ZeroizeOnDrop + RSA example)
 examples/
 ├── python_app.py       # Drop-in Python client (CSPRNG + WireGuard + Differential Privacy)
+├── go_rsa_client.go    # Constant-time Go crypto/rsa.GenerateKey(qrngReader, 4096) via io.Reader
+├── openssl_quantum_rsa.sh # OpenSSL 3 constant-time RSA-4096 seeded via /v1/seed (umask 077 + scrub)
 └── node_client.mjs     # Zero-dependency Node.js client (native fetch)
-Dockerfile              # Containerized fail-closed QEaaS daemon
+docs/figures/
+└── qrng_fwht_fig1.png  # 5-panel publication overview figure (architecture, W3/W1, scaling, ML-KEM)
+Dockerfile              # Hardened non-root containerized fail-closed QEaaS daemon
 docker-compose.yml      # One-command local / sidecar deployment
 experiments/
-└── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots, QASM3 & figure
+├── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots & QASM3
+└── wide_chip_benchmark/# Live 80q x 3r ibm_kingston benchmark summary & public audit receipt
 tests/
-└── test_pipeline.py    # 23 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, RSA/ML-KEM, CLI)
+└── test_pipeline.py    # 25 unit, security & integration tests (FWHT, SP 800-90B, RBG3, RSA/ML-KEM, CLI)
 ```
 
 ## License
