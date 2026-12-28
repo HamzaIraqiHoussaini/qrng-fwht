@@ -35,7 +35,7 @@ from .quantum_source import (
     sample_aer,
     sample_ibm_hardware,
 )
-from .server import QEaaSClient, QEaaSEngine, create_qeaas_http_server
+from .server import QEaaSClient, QEaaSEngine, RefillConfig, create_qeaas_http_server
 from .toeplitz_fft import ToeplitzFFTExtractor
 
 DEFAULT_POOL_DIR = Path.home() / ".qrng_fwht"
@@ -348,6 +348,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(f"Error: pool not found at {pool_path}. Run `qrng harvest` first.", file=sys.stderr)
         return 2
 
+    refill_cfg = RefillConfig(
+        enabled=bool(args.auto_refill),
+        threshold_bytes=int(args.refill_threshold),
+        sim=(args.refill_mode == "sim"),
+        backend_name=str(args.refill_backend),
+        num_qubits=int(args.refill_qubits),
+        num_shots=int(args.refill_shots),
+    )
+
     engine = QEaaSEngine(
         pool_path,
         state_dir=args.state_dir,
@@ -356,6 +365,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         reseed_interval_requests=args.reseed_requests,
         reseed_interval_seconds=args.reseed_seconds,
         mix_os_entropy=not args.no_os_mix,
+        refill_config=refill_cfg,
     )
     server = create_qeaas_http_server(
         engine,
@@ -367,12 +377,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     st = engine.health_status()
 
     print(f"qrng-fwht QEaaS daemon listening on http://{args.host}:{args.port}")
+    print(f"  Live Web Dashboard   : http://{args.host}:{args.port}/")
     print(f"  Standard             : {st['standard']} (fail-closed HTTP 503)")
     print(f"  Quantum Source       : {st['backend_name']} (job_id={st['ibm_job_id']})")
     print(f"  Pool remaining       : {st['pool_remaining_bytes']:,} bytes (epoch={st['reseed_epoch']})")
+    print(f"  Auto-refill          : {'ON (' + st['auto_refill']['mode'] + ', <' + str(refill_cfg.threshold_bytes) + ' B)' if refill_cfg.enabled else 'OFF'}")
     print(f"  Attestation Ed25519  : {st['attestation_key_fingerprint']}...")
     print(f"  Auth                 : {'Bearer token enabled' if args.api_key else 'open (localhost)'}")
-    print("  Endpoints            : /v1/health, /v1/random, /v1/seed, /v1/uuid, /v1/int, /v1/ledger, /v1/receipt")
+    print("  Endpoints            : /, /v1/health, /v1/random, /v1/seed, /v1/uuid, /v1/int, /v1/keygen/*, /v1/dp/*, /v1/ledger, /v1/refill")
 
     def _shutdown(_signum: int, _frame: object) -> None:
         print("\nShutting down QEaaS server cleanly...")
@@ -384,6 +396,79 @@ def cmd_serve(args: argparse.Namespace) -> int:
         server.serve_forever()
     finally:
         server.server_close()
+    return 0
+
+
+def cmd_install_service(args: argparse.Namespace) -> int:
+    """Generate a ready-to-load macOS LaunchAgent or Linux systemd user service for `qrng serve`."""
+    import platform
+    import shutil
+
+    target_os = args.platform
+    if target_os == "auto":
+        target_os = "macos" if platform.system() == "Darwin" else "linux"
+
+    qrng_bin = shutil.which("qrng") or str(Path(sys.executable).with_name("qrng"))
+    pool_path = str(Path(args.pool).expanduser().resolve())
+    serve_args = [qrng_bin, "serve", "--pool", pool_path, "--host", args.host, "--port", str(args.port)]
+    if args.auto_refill:
+        serve_args.extend(["--auto-refill", "--refill-mode", args.refill_mode, "--refill-backend", args.refill_backend])
+
+    if target_os == "macos":
+        out_path = Path(args.out) if args.out else (Path.home() / "Library" / "LaunchAgents" / "com.qrng-fwht.daemon.plist")
+        log_dir = DEFAULT_POOL_DIR / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        args_xml = "\n".join(f"    <string>{a}</string>" for a in serve_args)
+        content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.qrng-fwht.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{log_dir / "qeaas.out.log"}</string>
+  <key>StandardErrorPath</key>
+  <string>{log_dir / "qeaas.err.log"}</string>
+</dict>
+</plist>
+"""
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8")
+        print(f"Wrote macOS LaunchAgent: {out_path}")
+        print(f"  Start now : launchctl load -w {out_path}")
+        print(f"  Stop      : launchctl unload -w {out_path}")
+        print(f"  Dashboard : http://{args.host}:{args.port}/")
+        return 0
+
+    # Linux systemd --user service
+    out_path = Path(args.out) if args.out else (Path.home() / ".config" / "systemd" / "user" / "qrng-fwht.service")
+    exec_line = " ".join(serve_args)
+    content = f"""[Unit]
+Description=qrng-fwht NIST SP 800-90C RBG3 Quantum Entropy-as-a-Service Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart={exec_line}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(content, encoding="utf-8")
+    print(f"Wrote Linux systemd user unit: {out_path}")
+    print("  Start now : systemctl --user daemon-reload && systemctl --user enable --now qrng-fwht.service")
+    print(f"  Dashboard : http://{args.host}:{args.port}/")
     return 0
 
 
@@ -606,8 +691,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--items", type=str, default="A,B,C,D,E", help="Comma-separated items for `shuffle`.")
     g.set_defaults(func=cmd_gen)
 
-    # serve (Option A: NIST SP 800-90C RBG3 QEaaS HTTP Daemon)
-    sv = sub.add_parser("serve", help="Run a fail-closed NIST SP 800-90C RBG3 Quantum Entropy-as-a-Service HTTP server.")
+    # serve (Option A: NIST SP 800-90C RBG3 QEaaS HTTP Daemon + Live Dashboard + Auto-Refill)
+    sv = sub.add_parser("serve", help="Run the fail-closed QEaaS HTTP server & live web dashboard.")
     sv.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to .qpool.json.")
     sv.add_argument("--state-dir", type=Path, default=None, help="Directory for host_secret.key, Ed25519 key & reseed ledger.")
     sv.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
@@ -617,9 +702,27 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--reseed-bytes", type=int, default=65536, help="Max output bytes before forcing reseed.")
     sv.add_argument("--reseed-requests", type=int, default=10000, help="Max requests before forcing reseed.")
     sv.add_argument("--reseed-seconds", type=float, default=3600.0, help="Max seconds before forcing reseed.")
+    sv.add_argument("--auto-refill", action="store_true", help="Enable non-blocking background pool replenishment.")
+    sv.add_argument("--refill-threshold", type=int, default=1024, help="Auto-refill trigger threshold in bytes (default: 1024).")
+    sv.add_argument("--refill-mode", choices=["sim", "ibm"], default="sim", help="Auto-refill source mode (sim or ibm).")
+    sv.add_argument("--refill-backend", type=str, default="ibm_kingston", help="IBM backend name when --refill-mode ibm.")
+    sv.add_argument("--refill-qubits", type=int, default=8, help="Qubits per background refill harvest.")
+    sv.add_argument("--refill-shots", type=int, default=8192, help="Shots per background refill harvest.")
     sv.add_argument("--no-os-mix", action="store_true", help="Disable local OS entropy mixing inside HKDF.")
     sv.add_argument("--quiet", action="store_true", help="Suppress per-request HTTP access logs.")
     sv.set_defaults(func=cmd_serve)
+
+    # install-service (macOS launchd / Linux systemd user service)
+    inst = sub.add_parser("install-service", help="Generate a macOS LaunchAgent or Linux systemd user service for `qrng serve`.")
+    inst.add_argument("--platform", choices=["auto", "macos", "linux"], default="auto")
+    inst.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to .qpool.json.")
+    inst.add_argument("--host", type=str, default="127.0.0.1")
+    inst.add_argument("--port", type=int, default=8742)
+    inst.add_argument("--auto-refill", action="store_true")
+    inst.add_argument("--refill-mode", choices=["sim", "ibm"], default="ibm")
+    inst.add_argument("--refill-backend", type=str, default="ibm_kingston")
+    inst.add_argument("--out", type=Path, default=None, help="Optional custom output path for plist/unit file.")
+    inst.set_defaults(func=cmd_install_service)
 
     # keygen (Option C Part 1: Everyday Cryptographic Keys)
     kg = sub.add_parser("keygen", help="Generate everyday SSH Ed25519, WireGuard, AES-256, API keys, or passphrases.")

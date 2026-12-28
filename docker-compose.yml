@@ -1,0 +1,21 @@
+services:
+  qrng-qeaas:
+    build: .
+    container_name: qrng-fwht-qeaas
+    ports:
+      - "127.0.0.1:8742:8742"
+    volumes:
+      - qrng_data:/data
+    environment:
+      # Set QRNG_REFILL_MODE=ibm and mount your IBM Qiskit credentials to harvest from real QPUs.
+      QRNG_REFILL_MODE: "sim"
+      QRNG_REFILL_BACKEND: "ibm_kingston"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8742/v1/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  qrng_data:

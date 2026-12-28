@@ -1,4 +1,4 @@
-"""NIST SP 800-90C RBG3 Quantum Entropy-as-a-Service (QEaaS) HTTP Daemon & Client.
+"""NIST SP 800-90C RBG3 Quantum Entropy-as-a-Service (QEaaS) HTTP Daemon, Auto-Refill & Dashboard.
 
 Architecture directly informed by 2025-2026 standards & hardware studies:
   - NIST SP 800-90C (Sept 2025) RBG3 construction: mixes verified quantum entropy with
@@ -10,9 +10,12 @@ Architecture directly informed by 2025-2026 standards & hardware studies:
   - Fail-Closed Invariant: when the `.qpool.json` disk pool cannot fund a required reseed
     (or a prediction-resistance request), the daemon refuses with HTTP 503 + `Retry-After: 60`
     and emits zero bytes — never silently degrading to a classical PRNG.
+  - Optional Non-Blocking Auto-Refill: when pool remaining bytes drop below a configurable
+    threshold, runs a background FWHT + SP 800-90B + FFT Toeplitz harvest and atomically
+    appends the freshly certified bytes (logging the refill into the signed ledger).
   - Hash-Chained, Ed25519-Signed Reseed Ledger (NIST Twine / CURBy-inspired):
-    every reseed epoch appends a SHA-256 hash-linked entry signed by a local Ed25519
-    attestation key, verifiable offline via `verify_ledger_chain()`.
+    every reseed and refill event appends a SHA-256 hash-linked entry signed by a local
+    Ed25519 attestation key, verifiable offline via `verify_ledger_chain()`.
 """
 
 from __future__ import annotations
@@ -33,8 +36,9 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+import numpy as np
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -46,9 +50,27 @@ from .csprng import (
     QuantumCSPRNG,
     _canonical_json_bytes,
     _sha256_hex,
+    append_pool_bytes_atomic,
     consume_pool_bytes_atomic,
 )
+from .dashboard import DASHBOARD_HTML
+from .everyday import (
+    QuantumDifferentialPrivacy,
+    generate_recovery_passphrase,
+    generate_ssh_ed25519_keypair,
+    generate_symmetric_key,
+    generate_wireguard_keypair,
+)
+from .fwht_audit import audit_shots_fwht
+from .health_tests import run_sp800_90b_health_tests
 from .quantum_random import QuantumPoolExhaustedError
+from .quantum_source import (
+    build_crosstalk_noise_model,
+    build_y_basis_qrng_circuit,
+    sample_aer,
+    sample_ibm_hardware,
+)
+from .toeplitz_fft import ToeplitzFFTExtractor
 
 
 def hkdf_sha256(ikm: bytes, *, salt: bytes, info: bytes, length: int = 32) -> bytes:
@@ -143,12 +165,104 @@ def verify_ledger_chain(
     return len(errors) == 0, errors
 
 
+def harvest_certified_batch(
+    *,
+    sim: bool = True,
+    backend_name: str = "ibm_kingston",
+    num_qubits: int = 8,
+    num_shots: int = 8192,
+    audit_fraction: float = 0.5,
+    epsilon: float = 2.0 ** -64,
+) -> tuple[bytes, QuantumAuditReceipt]:
+    """Run the full disjoint FWHT + SP 800-90B + FFT Toeplitz harvest and return `(pool_bytes, receipt)`."""
+    qc = build_y_basis_qrng_circuit(num_qubits=num_qubits)
+    if sim:
+        noise = build_crosstalk_noise_model(
+            num_qubits,
+            readout_p0_given_1=0.025,
+            readout_p1_given_0=0.015,
+        )
+        batch = sample_aer(qc, num_shots=num_shots, noise_model=noise, seed_simulator=None)
+        ibm_job_id = None
+        physical_qubits = None
+    else:
+        batch = sample_ibm_hardware(
+            qc,
+            num_shots=num_shots,
+            backend_name=backend_name,
+            optimization_level=1,
+        )
+        ibm_job_id = batch.metadata.get("job_id")
+        physical_qubits = batch.metadata.get("physical_qubits")
+
+    audit_batch, extract_batch = batch.split(audit_fraction=audit_fraction)
+    audit_report = audit_shots_fwht(audit_batch.shots, alpha=1e-4, confidence_delta=1e-6)
+    entropy_rate = audit_report.certified_entropy_per_shot / float(batch.num_qubits)
+    health_report = run_sp800_90b_health_tests(
+        extract_batch.shots,
+        assumed_h_per_bit=max(0.1, min(1.0, entropy_rate)),
+        alpha=2.0 ** -20,
+        apt_window_size=512,
+        max_failed_channel_fraction=0.10,
+    )
+    if not health_report.passed:
+        raise RuntimeError(
+            f"Refill harvest failed NIST SP 800-90B health gate ({len(health_report.failed_channels)}/{health_report.num_channels} channels failed)."
+        )
+
+    healthy_cols = health_report.passed_channels
+    raw_bits = extract_batch.shots[:, healthy_cols].reshape(-1)
+    extraction = ToeplitzFFTExtractor(security_epsilon=epsilon).extract(
+        raw_bits,
+        certified_entropy_rate_per_bit=entropy_rate,
+    )
+    pool_bytes = extraction.to_bytes()
+
+    signed = 1.0 - 2.0 * audit_batch.shots.astype(np.float64)
+    lag1_vals = []
+    for q in range(signed.shape[1]):
+        x, y = signed[:-1, q], signed[1:, q]
+        xm, ym = x - x.mean(), y - y.mean()
+        denom = float(np.sqrt(np.dot(xm, xm) * np.dot(ym, ym)))
+        lag1_vals.append(abs(float(np.dot(xm, ym) / denom)) if denom > 1e-12 else 0.0)
+    lag1 = float(max(lag1_vals)) if lag1_vals else 0.0
+
+    receipt = QuantumAuditReceipt.create(
+        backend_name=batch.backend_name,
+        circuit_type=batch.circuit_type,
+        num_qubits=batch.num_qubits,
+        num_audit_shots=audit_batch.num_shots,
+        num_extract_shots=extract_batch.num_shots,
+        audit_report=audit_report,
+        extraction=extraction,
+        audit_shots=audit_batch.shots,
+        ibm_job_id=ibm_job_id,
+        physical_qubits=physical_qubits,
+        lag1_max_abs_r=lag1,
+        extra_metadata={"sp800_90b_health_tests": health_report.to_dict()},
+    )
+    return pool_bytes, receipt
+
+
+@dataclass
+class RefillConfig:
+    """Configuration for optional automatic background quantum pool replenishment."""
+
+    enabled: bool = False
+    threshold_bytes: int = 1024
+    sim: bool = True
+    backend_name: str = "ibm_kingston"
+    num_qubits: int = 8
+    num_shots: int = 8192
+    custom_harvester: Callable[[], tuple[bytes, QuantumAuditReceipt]] | None = None
+
+
 @dataclass
 class QEaaSResponse:
     """Structured quantum-seeded output with full cryptographic provenance metadata."""
 
     data: bytes
-    rbg_mode: str  # "RBG3-Reseeded" or "RBG3-PredictionResistance"
+    rbg_mode: str  # "RBG3-Active", "RBG3-Reseeded", or "RBG3-PredictionResistance"
     reseed_epoch: int
     backend_name: str
     ibm_job_id: str | None
@@ -170,6 +284,7 @@ class QEaaSEngine:
         reseed_interval_requests: int = 10000,
         reseed_interval_seconds: float = 3600.0,
         mix_os_entropy: bool = True,
+        refill_config: RefillConfig | None = None,
     ) -> None:
         self.pool_path = Path(pool_path)
         if not self.pool_path.exists():
@@ -183,8 +298,14 @@ class QEaaSEngine:
         self.reseed_interval_requests = int(reseed_interval_requests)
         self.reseed_interval_seconds = float(reseed_interval_seconds)
         self.mix_os_entropy = bool(mix_os_entropy)
+        self.refill_config = refill_config or RefillConfig(enabled=False)
 
         self._lock = threading.RLock()
+        self._refill_in_progress = False
+        self._refill_count = 0
+        self._last_refill_utc: str | None = None
+        self._last_refill_error: str | None = None
+
         self._host_secret = _load_or_create_secret_key(self.state_dir / "host_secret.key")
         self._signing_key = _load_or_create_ed25519_key(self.state_dir / "attestation_ed25519.pem")
         self._public_key_bytes = self._signing_key.public_key().public_bytes(
@@ -226,6 +347,7 @@ class QEaaSEngine:
         reason: str,
         quantum_seed_commitment: str,
         pool_payload: dict[str, Any],
+        bytes_consumed: int | None = None,
     ) -> dict[str, Any]:
         prev_hash = self._ledger[-1]["entry_hash"] if self._ledger else ("0" * 64)
         cert = pool_payload.get("certificate", {})
@@ -238,9 +360,8 @@ class QEaaSEngine:
             "backend_name": src.get("backend_name", "unknown"),
             "ibm_job_id": src.get("ibm_job_id"),
             "receipt_sha256": pool_payload.get("receipt_sha256", cert.get("receipt_sha256", "")),
-            "seed_bytes_consumed": self.seed_bytes,
+            "seed_bytes_consumed": self.seed_bytes if bytes_consumed is None else int(bytes_consumed),
             "pool_remaining_bytes": int(pool_payload.get("remaining_bytes", 0)),
-            # Salted commitment to the quantum slice so raw bits are never leaked.
             "quantum_seed_commitment": quantum_seed_commitment,
             "hkdf_host_conditioned": True,
             "os_entropy_mixed": self.mix_os_entropy,
@@ -268,17 +389,90 @@ class QEaaSEngine:
             length=self.seed_bytes,
         )
 
+    def _maybe_trigger_auto_refill_locked(self) -> None:
+        cfg = self.refill_config
+        if not cfg.enabled or self._refill_in_progress:
+            return
+        rem = int(self._pool_payload.get("remaining_bytes", 0))
+        if rem < cfg.threshold_bytes:
+            self._start_refill_thread_locked(reason="auto_refill")
+
+    def trigger_refill(self, *, wait: bool = False) -> dict[str, Any]:
+        """Trigger a certified background quantum harvest & atomic pool append."""
+        with self._lock:
+            if not self.refill_config.enabled and self.refill_config.custom_harvester is None:
+                raise RuntimeError(
+                    "Background refill is disabled. Restart `qrng serve --auto-refill` to enable replenishment."
+                )
+            if self._refill_in_progress:
+                return {"started": False, "in_progress": True, "message": "Refill already running."}
+            thread = self._start_refill_thread_locked(reason="manual_refill")
+
+        if wait and thread is not None:
+            thread.join()
+        with self._lock:
+            return {
+                "started": True,
+                "in_progress": self._refill_in_progress,
+                "refill_count": self._refill_count,
+                "pool_remaining_bytes": int(self._pool_payload.get("remaining_bytes", 0)),
+                "last_error": self._last_refill_error,
+            }
+
+    def _start_refill_thread_locked(self, *, reason: str) -> threading.Thread:
+        self._refill_in_progress = True
+        self._last_refill_error = None
+        cfg = self.refill_config
+
+        def _worker() -> None:
+            try:
+                if cfg.custom_harvester is not None:
+                    new_bytes, receipt = cfg.custom_harvester()
+                else:
+                    new_bytes, receipt = harvest_certified_batch(
+                        sim=cfg.sim,
+                        backend_name=cfg.backend_name,
+                        num_qubits=cfg.num_qubits,
+                        num_shots=cfg.num_shots,
+                    )
+                with self._lock:
+                    updated = append_pool_bytes_atomic(self.pool_path, new_bytes, receipt)
+                    self._pool_payload = updated
+                    self._reseed_epoch += 1
+                    self._refill_count += 1
+                    self._last_refill_utc = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    commitment = hmac.new(
+                        self._host_secret,
+                        receipt.receipt_sha256.encode("ascii"),
+                        hashlib.sha256,
+                    ).hexdigest()
+                    self._append_ledger_locked(
+                        reason=reason,
+                        quantum_seed_commitment=commitment,
+                        pool_payload=updated,
+                        bytes_consumed=0,
+                    )
+            except Exception as exc:
+                with self._lock:
+                    self._last_refill_error = str(exc)
+            finally:
+                with self._lock:
+                    self._refill_in_progress = False
+
+        th = threading.Thread(target=_worker, name="qrng-auto-refill", daemon=True)
+        th.start()
+        return th
+
     def _reseed_locked(self, *, reason: str) -> None:
         raw_q, payload = consume_pool_bytes_atomic(self.pool_path, self.seed_bytes)
         self._reseed_epoch += 1
         conditioned = self._condition_quantum_seed(raw_q, epoch=self._reseed_epoch)
-        # Commitment uses host secret so neither IBM nor outsiders can correlate or brute-force raw_q.
         commitment = hmac.new(self._host_secret, raw_q, hashlib.sha256).hexdigest()
 
         if self._drbg is None:
             self._drbg = QuantumCSPRNG(
                 conditioned,
-                mix_os_entropy=False,  # OS entropy already mixed inside HKDF
+                mix_os_entropy=False,
                 personalization=b"qrng-fwht-qeaas-rbg3-v1",
                 receipt=payload.get("certificate", {}),
             )
@@ -294,6 +488,7 @@ class QEaaSEngine:
             quantum_seed_commitment=commitment,
             pool_payload=payload,
         )
+        self._maybe_trigger_auto_refill_locked()
 
     def _needs_reseed_locked(self, requested_bytes: int) -> bool:
         if self._drbg is None:
@@ -315,6 +510,21 @@ class QEaaSEngine:
         rem = int(self._pool_payload.get("remaining_bytes", 0))
         head = self._ledger[-1]["entry_hash"] if self._ledger else ("0" * 64)
         return backend, job_id, rec_hash, rem, head
+
+    def _make_ephemeral_rng(self, *, prediction_resistance: bool = False) -> tuple[QuantumCSPRNG, QEaaSResponse]:
+        """Draw a fresh 32-byte RBG3 seed and build an ephemeral `QuantumCSPRNG` with full provenance."""
+        resp = self.generate_bytes(32, prediction_resistance=prediction_resistance)
+        rng = QuantumCSPRNG(
+            resp.data,
+            mix_os_entropy=self.mix_os_entropy,
+            receipt={
+                "source": {"backend_name": resp.backend_name, "ibm_job_id": resp.ibm_job_id},
+                "receipt_sha256": resp.receipt_sha256,
+                "qeaas_reseed_epoch": resp.reseed_epoch,
+                "qeaas_ledger_head": resp.ledger_head_hash,
+            },
+        )
+        return rng, resp
 
     def generate_bytes(
         self,
@@ -412,14 +622,101 @@ class QEaaSEngine:
             )
             return vals, resp
 
+    def keygen_api(self, kind: str, params: dict[str, Any]) -> tuple[dict[str, Any], QEaaSResponse]:
+        """Generate everyday cryptographic keys/passphrases over HTTP with provenance receipts."""
+        pr = bool(params.get("prediction_resistance", False))
+        rng, resp = self._make_ephemeral_rng(prediction_resistance=pr)
+        if kind == "ssh-ed25519":
+            comment = str(params.get("comment", "qrng-fwht@quantum"))
+            b = generate_ssh_ed25519_keypair(rng, comment=comment)
+            return {
+                "key_type": "ssh-ed25519",
+                "fingerprint_sha256": b.fingerprint_sha256,
+                "public_key": b.public_key_openssh,
+                "private_key_openssh": b.private_key_openssh,
+                "receipt": b.receipt,
+            }, resp
+        if kind == "wireguard":
+            wg = generate_wireguard_keypair(rng)
+            return {
+                "key_type": "wireguard-x25519",
+                "public_key": wg.public_key_b64,
+                "private_key": wg.private_key_b64,
+                "receipt": wg.receipt,
+            }, resp
+        if kind in ("aes256", "api-key"):
+            nbytes = int(params.get("bytes", 32))
+            prefix = str(params.get("prefix", "qrng_live_")) if kind == "api-key" else ""
+            sym = generate_symmetric_key(rng, num_bytes=nbytes, prefix=prefix)
+            return {
+                "key_type": kind,
+                "key_id": sym.key_id,
+                "entropy_bits": sym.entropy_bits,
+                "token": sym.token,
+                "key_hex": sym.key_hex,
+                "key_b64": sym.key_b64,
+                "receipt": sym.receipt,
+            }, resp
+        if kind == "passphrase":
+            words = int(params.get("words", 16))
+            sep = str(params.get("sep", " "))
+            pp = generate_recovery_passphrase(rng, num_entropy_words=words, separator=sep)
+            return {
+                "key_type": "recovery-passphrase",
+                "phrase": pp.phrase,
+                "entropy_bits": pp.entropy_bits,
+                "checksum_word": pp.checksum_word,
+                "fingerprint": pp.fingerprint,
+                "receipt": pp.receipt,
+            }, resp
+        raise ValueError(f"Unsupported keygen kind: {kind!r}")
+
+    def dp_api(self, mechanism: str, params: dict[str, Any]) -> tuple[dict[str, Any], QEaaSResponse]:
+        """Compute quantum-seeded Laplace or Gaussian Differential Privacy noise over HTTP."""
+        pr = bool(params.get("prediction_resistance", False))
+        value = float(params.get("value", 0.0))
+        sensitivity = float(params.get("sensitivity", 1.0))
+        epsilon = float(params.get("epsilon", 1.0))
+        delta = float(params.get("delta", 1e-5))
+        count = int(params.get("count", 1))
+        if count < 1 or count > 256:
+            raise ValueError("count must be between 1 and 256")
+
+        rng, resp = self._make_ephemeral_rng(prediction_resistance=pr)
+        dp = QuantumDifferentialPrivacy(rng)
+        results = []
+        sigma = None
+        for _ in range(count):
+            if mechanism == "laplace":
+                noise = dp.laplace_noise(sensitivity=sensitivity, epsilon=epsilon)
+            elif mechanism == "gaussian":
+                sigma = dp.gaussian_sigma(sensitivity=sensitivity, epsilon=epsilon, delta=delta)
+                noise = dp.gaussian_noise(sensitivity=sensitivity, epsilon=epsilon, delta=delta)
+            else:
+                raise ValueError(f"Unsupported DP mechanism: {mechanism!r}")
+            results.append({"value": value, "noise": noise, "privatized": value + noise})
+
+        return {
+            "mechanism": mechanism,
+            "sensitivity": sensitivity,
+            "epsilon": epsilon,
+            "delta": None if mechanism == "laplace" else delta,
+            "sigma": sigma,
+            "results": results,
+            "rbg_mode": resp.rbg_mode,
+            "reseed_epoch": resp.reseed_epoch,
+            "receipt_sha256": resp.receipt_sha256,
+        }, resp
+
     def health_status(self) -> dict[str, Any]:
         with self._lock:
-            # Refresh remaining bytes from disk in case pool was refilled externally.
             try:
                 disk_payload = json.loads(self.pool_path.read_text(encoding="utf-8"))
                 disk_remaining = int(disk_payload.get("remaining_bytes", 0))
+                disk_initial = int(disk_payload.get("initial_bytes", max(disk_remaining, 1)))
             except Exception:
                 disk_remaining = 0
+                disk_initial = 1
 
             backend, job_id, rec_hash, _, head = self._current_provenance_locked()
             cert = self._pool_payload.get("certificate", {})
@@ -438,6 +735,7 @@ class QEaaSEngine:
                 "receipt_sha256": rec_hash,
                 "receipt_verified": ver_ok,
                 "pool_path": str(self.pool_path),
+                "pool_initial_bytes": disk_initial,
                 "pool_remaining_bytes": disk_remaining,
                 "reseed_bytes_required": self.seed_bytes,
                 "reseed_epoch": self._reseed_epoch,
@@ -449,6 +747,15 @@ class QEaaSEngine:
                 "attestation_key_fingerprint": self.public_key_fingerprint,
                 "ledger_entries": len(self._ledger),
                 "ledger_head_hash": head,
+                "auto_refill": {
+                    "enabled": self.refill_config.enabled,
+                    "threshold_bytes": self.refill_config.threshold_bytes,
+                    "mode": "sim" if self.refill_config.sim else self.refill_config.backend_name,
+                    "in_progress": self._refill_in_progress,
+                    "refill_count": self._refill_count,
+                    "last_refill_utc": self._last_refill_utc,
+                    "last_error": self._last_refill_error,
+                },
             }
 
     def get_ledger(self) -> dict[str, Any]:
@@ -474,15 +781,23 @@ def create_qeaas_http_server(
     port: int = 8742,
     api_key: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Build a threaded stdlib HTTP server exposing the fail-closed QEaaS REST API."""
+    """Build a threaded stdlib HTTP server exposing the QEaaS REST API & Live Web Dashboard."""
 
     class QEaaSHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # Quiet structured log or silent in tests unless overridden.
             if getattr(self.server, "verbose_logging", False):
                 super().log_message(format, *args)
+
+        def _send_html(self, status: int, html: str) -> None:
+            body = html.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
 
         def _send_json(
             self,
@@ -520,6 +835,20 @@ def create_qeaas_http_server(
             self.end_headers()
             self.wfile.write(data)
 
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                return {}
+            if length > 65536:
+                raise ValueError("Request body too large (max 64 KiB)")
+            raw = self.rfile.read(length)
+            if not raw.strip():
+                return {}
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON body must be an object")
+            return parsed
+
         def _check_auth(self) -> bool:
             if not api_key:
                 return True
@@ -549,7 +878,7 @@ def create_qeaas_http_server(
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -558,6 +887,10 @@ def create_qeaas_http_server(
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/" and "text/html" in self.headers.get("Accept", ""):
+                self._send_html(HTTPStatus.OK, DASHBOARD_HTML)
+                return
 
             if path in ("/", "/v1/health"):
                 st = engine.health_status()
@@ -617,7 +950,6 @@ def create_qeaas_http_server(
 
                 if path == "/v1/seed":
                     nbytes = int(qs.get("bytes", ["32"])[0])
-                    # /v1/seed ALWAYS enforces prediction resistance (fresh SP 800-90C RBG3 reseed).
                     resp = engine.generate_bytes(nbytes, prediction_resistance=True)
                     hdrs = self._provenance_headers(resp)
                     self._send_json(
@@ -681,18 +1013,21 @@ def create_qeaas_http_server(
                     {
                         "error": "not_found",
                         "endpoints": [
-                            "/v1/health",
-                            "/v1/random",
-                            "/v1/seed",
-                            "/v1/uuid",
-                            "/v1/int",
-                            "/v1/ledger",
-                            "/v1/receipt",
+                            "GET / (Dashboard HTML or Health JSON)",
+                            "GET /v1/health",
+                            "GET /v1/random",
+                            "GET /v1/seed",
+                            "GET /v1/uuid",
+                            "GET /v1/int",
+                            "GET /v1/ledger",
+                            "GET /v1/receipt",
+                            "POST /v1/keygen/{ssh-ed25519|wireguard|aes256|api-key|passphrase}",
+                            "POST /v1/dp/{laplace|gaussian}",
+                            "POST /v1/refill",
                         ],
                     },
                 )
             except QuantumPoolExhaustedError as exc:
-                # FAIL-CLOSED: never substitute classical randomness when quantum pool is dry.
                 self._send_json(
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     {
@@ -707,6 +1042,47 @@ def create_qeaas_http_server(
                     HTTPStatus.BAD_REQUEST,
                     {"error": "bad_request", "detail": str(exc)},
                 )
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path.rstrip("/") or "/"
+
+            if not self._check_auth():
+                return
+
+            try:
+                body = self._read_json_body()
+
+                if path.startswith("/v1/keygen/"):
+                    kind = path[len("/v1/keygen/") :]
+                    res, resp = engine.keygen_api(kind, body)
+                    self._send_json(HTTPStatus.OK, res, extra_headers=self._provenance_headers(resp))
+                    return
+
+                if path.startswith("/v1/dp/"):
+                    mech = path[len("/v1/dp/") :]
+                    res, resp = engine.dp_api(mech, body)
+                    self._send_json(HTTPStatus.OK, res, extra_headers=self._provenance_headers(resp))
+                    return
+
+                if path == "/v1/refill":
+                    wait = bool(body.get("wait", False))
+                    res = engine.trigger_refill(wait=wait)
+                    code = HTTPStatus.OK if wait else HTTPStatus.ACCEPTED
+                    self._send_json(code, res)
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "path": path})
+            except QuantumPoolExhaustedError as exc:
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "quantum_pool_exhausted", "fail_closed": True, "detail": str(exc)},
+                    extra_headers={"Retry-After": "60"},
+                )
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "bad_request", "detail": str(exc)})
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": "refill_disabled", "detail": str(exc)})
 
     server = ThreadingHTTPServer((host, port), QEaaSHandler)
     server.daemon_threads = True
@@ -728,37 +1104,50 @@ class QEaaSClient:
         self.api_key = api_key
         self.timeout = float(timeout)
 
-    def _get_json(self, path: str) -> dict[str, Any]:
-        req = urllib.request.Request(f"{self.base_url}{path}", method="GET")
+    def _request_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, method=method)
+        req.add_header("Accept", "application/json")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
         if self.api_key:
             req.add_header("Authorization", f"Bearer {self.api_key}")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
+            err_body = exc.read().decode("utf-8", errors="replace")
             if exc.code == HTTPStatus.SERVICE_UNAVAILABLE:
-                raise QuantumPoolExhaustedError(f"QEaaS server fail-closed (HTTP 503): {body}") from exc
-            raise RuntimeError(f"QEaaS HTTP {exc.code}: {body}") from exc
+                raise QuantumPoolExhaustedError(f"QEaaS server fail-closed (HTTP 503): {err_body}") from exc
+            raise RuntimeError(f"QEaaS HTTP {exc.code}: {err_body}") from exc
 
     def health(self) -> dict[str, Any]:
-        return self._get_json("/v1/health")
+        return self._request_json("GET", "/v1/health")
 
     def ledger(self) -> dict[str, Any]:
-        return self._get_json("/v1/ledger")
+        return self._request_json("GET", "/v1/ledger")
 
     def receipt(self) -> dict[str, Any]:
-        return self._get_json("/v1/receipt")
+        return self._request_json("GET", "/v1/receipt")
 
     def fetch_seed(self, num_bytes: int = 32) -> tuple[bytes, dict[str, Any]]:
         """Fetch a prediction-resistant RBG3 seed from `/v1/seed`."""
-        res = self._get_json(f"/v1/seed?bytes={int(num_bytes)}")
+        res = self._request_json("GET", f"/v1/seed?bytes={int(num_bytes)}")
         return bytes.fromhex(res["seed_hex"]), res
 
     def fetch_bytes(self, num_bytes: int = 32, *, prediction_resistance: bool = False) -> tuple[bytes, dict[str, Any]]:
         pr = "1" if prediction_resistance else "0"
-        res = self._get_json(f"/v1/random?bytes={int(num_bytes)}&format=hex&prediction_resistance={pr}")
+        res = self._request_json("GET", f"/v1/random?bytes={int(num_bytes)}&format=hex&prediction_resistance={pr}")
         return bytes.fromhex(res["value"]), res
+
+    def keygen(self, kind: str, **params: Any) -> dict[str, Any]:
+        return self._request_json("POST", f"/v1/keygen/{kind}", params)
+
+    def differential_privacy(self, mechanism: str, **params: Any) -> dict[str, Any]:
+        return self._request_json("POST", f"/v1/dp/{mechanism}", params)
+
+    def trigger_refill(self, *, wait: bool = False) -> dict[str, Any]:
+        return self._request_json("POST", "/v1/refill", {"wait": wait})
 
     def create_local_csprng(
         self,

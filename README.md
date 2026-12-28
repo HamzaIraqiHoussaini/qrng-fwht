@@ -175,16 +175,22 @@ Built directly on 2025–2026 standards and hardware security findings (NIST SP 
    - Add quantum-seeded **Laplace ($\varepsilon$-DP)** and **Gaussian ($(\varepsilon,\delta)$-DP)** differential privacy noise.
 
 ```bash
-# 1. Start the fail-closed local QEaaS daemon (port 8742)
-qrng serve --pool ~/.qrng_fwht/default.qpool.json --port 8742
+# 1. Start the fail-closed local QEaaS daemon + Live Web Dashboard (http://127.0.0.1:8742/)
+qrng serve --pool ~/.qrng_fwht/default.qpool.json --port 8742 --auto-refill
 
-# 2. Consume quantum-seeded entropy from any language / app / container
+# 2. Or run in Docker Compose (1 command, persists pool & Ed25519 ledger in a volume)
+docker compose up -d
+
+# 3. Or install as a background service (macOS LaunchAgent / Linux systemd --user)
+qrng install-service --auto-refill
+
+# 4. Consume quantum-seeded entropy from any language / app / container
 curl -s "http://127.0.0.1:8742/v1/health"
 curl -s "http://127.0.0.1:8742/v1/random?bytes=32&format=hex"
 curl -s "http://127.0.0.1:8742/v1/seed?bytes=32"           # forces fresh RBG3 reseed
 curl -s "http://127.0.0.1:8742/v1/ledger"                  # Ed25519-signed hash chain
 
-# 3. Generate everyday keys & Differential Privacy noise via the running daemon
+# 5. Generate everyday keys & Differential Privacy noise via CLI or HTTP POST
 qrng keygen ssh-ed25519 --server http://127.0.0.1:8742 --out ~/.ssh/id_ed25519_quantum
 qrng keygen wireguard   --server http://127.0.0.1:8742
 qrng keygen api-key     --server http://127.0.0.1:8742 --prefix myapp_live_
@@ -192,6 +198,8 @@ qrng keygen passphrase  --server http://127.0.0.1:8742 --words 16
 qrng dp laplace         --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5
 qrng dp gaussian        --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5 --delta 1e-5
 ```
+
+See runnable client examples in [`examples/python_app.py`](examples/python_app.py) and [`examples/node_client.mjs`](examples/node_client.mjs).
 
 ---
 
@@ -205,14 +213,20 @@ qrng_fwht/
 ├── toeplitz_fft.py     # O(N log N) FFT Toeplitz extractor over GF(2) (Leftover Hash Lemma)
 ├── quantum_source.py   # Y-basis QRNG, Porter-Thomas RCS, Linear XEB, Aer & IBM SamplerV2
 ├── quantum_random.py   # Strict QuantumRandom(random.Random) drop-in replacement
-├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG) & SHA-256 Audit Receipts
-├── server.py           # Fail-closed NIST SP 800-90C RBG3 QEaaS HTTP daemon, HKDF & Ed25519 ledger
+├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG), atomic pool & SHA-256 Receipts
+├── server.py           # Fail-closed RBG3 QEaaS HTTP daemon, HKDF, auto-refill & Ed25519 ledger
+├── dashboard.py        # Self-contained live local Web Dashboard UI served at GET /
 ├── everyday.py         # Everyday SSH Ed25519, WireGuard, AES-256, passphrases & DP mechanisms
-└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp
+└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp, install-service
+examples/
+├── python_app.py       # Drop-in Python client (CSPRNG + WireGuard + Differential Privacy)
+└── node_client.mjs     # Zero-dependency Node.js client (native fetch)
+Dockerfile              # Containerized fail-closed QEaaS daemon
+docker-compose.yml      # One-command local / sidecar deployment
 experiments/
 └── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots, QASM3 & figure
 tests/
-└── test_pipeline.py    # 20 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, keygen, DP, CLI)
+└── test_pipeline.py    # 22 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, dashboard, auto-refill, CLI)
 ```
 
 ## License

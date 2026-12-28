@@ -322,6 +322,56 @@ def consume_pool_bytes_atomic(pool_path: str | Path, num_bytes: int) -> tuple[by
     return consumed, payload
 
 
+def append_pool_bytes_atomic(
+    pool_path: str | Path,
+    new_bytes: bytes,
+    receipt: QuantumAuditReceipt,
+    *,
+    receipt_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Atomically append freshly harvested certified quantum bytes onto an existing pool file."""
+    if not new_bytes:
+        raise ValueError("new_bytes must be non-empty")
+    path = Path(pool_path)
+    if not path.exists():
+        save_verified_pool(new_bytes, receipt, path, receipt_path=receipt_path)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    existing = base64.b64decode(payload.get("entropy_b64", ""))
+    combined = existing + bytes(new_bytes)
+
+    if receipt_path is None:
+        rec_path_str = payload.get("receipt_path")
+        if rec_path_str:
+            rec_target = Path(rec_path_str)
+        elif path.name.endswith(".qpool.json"):
+            rec_target = path.with_name(path.name[: -len(".qpool.json")] + ".qreceipt.json")
+        else:
+            rec_target = path.with_suffix(".qreceipt.json")
+    else:
+        rec_target = Path(receipt_path)
+
+    receipt.save(rec_target)
+
+    history = list(payload.get("refill_receipts", []))
+    if payload.get("receipt_sha256") and payload["receipt_sha256"] not in history:
+        history.append(payload["receipt_sha256"])
+    history.append(receipt.receipt_sha256)
+
+    payload["format"] = "qrng-fwht-pool-v2"
+    payload["initial_bytes"] = int(payload.get("initial_bytes", len(existing))) + len(new_bytes)
+    payload["remaining_bytes"] = len(combined)
+    payload["initial_pool_sha256"] = _sha256_hex(new_bytes)
+    payload["receipt_sha256"] = receipt.receipt_sha256
+    payload["receipt_path"] = str(rec_target.resolve())
+    payload["certificate"] = receipt.payload
+    payload["refill_receipts"] = history[-32:]
+    payload["entropy_b64"] = base64.b64encode(combined).decode("ascii")
+    _atomic_write_json(path, payload, mode=0o600)
+    return payload
+
+
 class QuantumCSPRNG(random.Random):
     """Hybrid Quantum-Seeded CSPRNG (NIST SP 800-90A HMAC-SHA256-DRBG) as drop-in `random.Random`.
 

@@ -658,3 +658,119 @@ def test_cli_keygen_and_dp_via_live_qeaas_server(tmp_path, capsys) -> None:
         srv.shutdown()
         srv.server_close()
 
+
+def test_qeaas_dashboard_keygen_dp_and_auto_refill_http_endpoints(tmp_path) -> None:
+    """Live server serves HTML dashboard at `/`, POST keygen & DP APIs, and runs atomic background auto-refill."""
+    import threading
+    import time
+    import urllib.request
+
+    from qrng_fwht.csprng import QuantumAuditReceipt, save_verified_pool
+    from qrng_fwht.server import (
+        QEaaSClient,
+        QEaaSEngine,
+        RefillConfig,
+        create_qeaas_http_server,
+        verify_ledger_chain,
+    )
+
+    qc = build_y_basis_qrng_circuit(num_qubits=6)
+    batch = sample_aer(qc, num_shots=2048, noise_model=None, seed_simulator=33)
+    audit_b, ext_b = batch.split(0.5)
+    report = audit_shots_fwht(audit_b.shots)
+    ext = ToeplitzFFTExtractor(security_epsilon=2.0 ** -64).extract(
+        ext_b.shots.reshape(-1), report.certified_entropy_rate
+    )
+    receipt = QuantumAuditReceipt.create(
+        backend_name="aer_sim_refill",
+        circuit_type="y_basis_qrng",
+        num_qubits=6,
+        num_audit_shots=audit_b.num_shots,
+        num_extract_shots=ext_b.num_shots,
+        audit_report=report,
+        extraction=ext,
+        audit_shots=audit_b.shots,
+    )
+    pool_path = tmp_path / "refill.qpool.json"
+    save_verified_pool(ext.to_bytes()[:64], receipt, pool_path)
+
+    refill_calls = {"count": 0}
+
+    def fake_harvester():
+        refill_calls["count"] += 1
+        return ext.to_bytes()[64:320], receipt  # 256 fresh certified bytes
+
+    cfg = RefillConfig(
+        enabled=True,
+        threshold_bytes=64,  # 64 - 32 (init) = 32 < 64 => triggers immediate background refill!
+        custom_harvester=fake_harvester,
+    )
+    engine = QEaaSEngine(pool_path, state_dir=tmp_path / "state", refill_config=cfg)
+    srv = create_qeaas_http_server(engine, host="127.0.0.1", port=0)
+    srv.verbose_logging = False
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        # Wait briefly for background auto-refill thread to finish.
+        for _ in range(50):
+            if not engine.health_status()["auto_refill"]["in_progress"] and refill_calls["count"] >= 1:
+                break
+            time.sleep(0.02)
+
+        assert refill_calls["count"] >= 1
+        h = QEaaSClient(base_url).health()
+        assert h["pool_remaining_bytes"] >= 256
+        assert h["auto_refill"]["refill_count"] >= 1
+
+        # Browser Accept: text/html gets the interactive HTML Dashboard!
+        req_html = urllib.request.Request(f"{base_url}/", headers={"Accept": "text/html"})
+        with urllib.request.urlopen(req_html) as resp:
+            html = resp.read().decode("utf-8")
+            assert "qrng-fwht" in html and "<html" in html
+
+        client = QEaaSClient(base_url)
+        ssh_res = client.keygen("ssh-ed25519", comment="web@test")
+        assert ssh_res["fingerprint_sha256"].startswith("SHA256:")
+        wg_res = client.keygen("wireguard")
+        assert len(wg_res["public_key"]) == 44
+        pp_res = client.keygen("passphrase", words=16)
+        assert pp_res["entropy_bits"] == 128
+
+        dp_lap = client.differential_privacy("laplace", value=500, sensitivity=1.0, epsilon=0.5, count=2)
+        assert len(dp_lap["results"]) == 2
+        dp_gau = client.differential_privacy("gaussian", value=500, sensitivity=1.0, epsilon=0.5, delta=1e-5)
+        assert dp_gau["sigma"] > 0
+
+        # Manual refill API works synchronously when wait=True
+        rf = client.trigger_refill(wait=True)
+        assert rf["started"] is True
+        assert rf["refill_count"] >= 2
+
+        # Ledger chain (including init + auto_refill + manual_refill) must verify cleanly!
+        ledger = client.ledger()
+        assert ledger["chain_verified"] is True
+        ok, errs = verify_ledger_chain(ledger["entries"], ledger["attestation_ed25519_public_key_b64"])
+        assert ok and not errs
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_cli_install_service_macos_and_linux(tmp_path) -> None:
+    """`qrng install-service` emits valid macOS LaunchAgent plist and Linux systemd unit files."""
+    import xml.etree.ElementTree as ET
+    from qrng_fwht.cli import main as cli_main
+
+    plist_out = tmp_path / "com.qrng-fwht.daemon.plist"
+    assert cli_main(["install-service", "--platform", "macos", "--auto-refill", "--out", str(plist_out)]) == 0
+    ET.fromstring(plist_out.read_text(encoding="utf-8"))  # valid XML
+    assert "--auto-refill" in plist_out.read_text(encoding="utf-8")
+
+    unit_out = tmp_path / "qrng-fwht.service"
+    assert cli_main(["install-service", "--platform", "linux", "--out", str(unit_out)]) == 0
+    txt = unit_out.read_text(encoding="utf-8")
+    assert "[Unit]" in txt and "ExecStart=" in txt
+
+

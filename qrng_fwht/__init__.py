@@ -4,9 +4,11 @@ from .csprng import (
     QuantumAuditReceipt,
     QuantumCSPRNG,
     ReceiptVerificationResult,
+    append_pool_bytes_atomic,
     consume_pool_bytes_atomic,
     save_verified_pool,
 )
+from .dashboard import DASHBOARD_HTML
 from .everyday import (
     QUANTUM_WORDLIST_256,
     QuantumDifferentialPrivacy,
@@ -43,7 +45,9 @@ from .server import (
     QEaaSClient,
     QEaaSEngine,
     QEaaSResponse,
+    RefillConfig,
     create_qeaas_http_server,
+    harvest_certified_batch,
     hkdf_sha256,
     verify_ledger_chain,
 )
@@ -59,6 +63,7 @@ from .toeplitz_fft import ExtractionResult, ToeplitzFFTExtractor
 __all__ = [
     "ChannelHealthResult",
     "ConnectedCumulantStats",
+    "DASHBOARD_HTML",
     "ExtractionResult",
     "FWHTAuditReport",
     "HealthTestReport",
@@ -75,12 +80,14 @@ __all__ = [
     "QuantumShotBatch",
     "ReceiptVerificationResult",
     "RecoveryPassphraseBundle",
+    "RefillConfig",
     "SSHKeypairBundle",
     "SymmetricKeyBundle",
     "TJunctionTile",
     "ToeplitzFFTExtractor",
     "WireGuardKeypairBundle",
     "analyze_chip_wide_spectroscopy",
+    "append_pool_bytes_atomic",
     "audit_shots_fwht",
     "build_crosstalk_noise_model",
     "build_parallel_w3_spectroscopy_circuits",
@@ -97,6 +104,7 @@ __all__ = [
     "generate_ssh_ed25519_keypair",
     "generate_symmetric_key",
     "generate_wireguard_keypair",
+    "harvest_certified_batch",
     "hkdf_sha256",
     "run_sp800_90b_health_tests",
     "sample_aer",
