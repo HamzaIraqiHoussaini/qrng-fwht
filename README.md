@@ -204,6 +204,9 @@ qrng crypto-lab         --server http://127.0.0.1:8742     # RSA Batch-GCD attac
 
 See runnable production client examples in:
 - [`examples/python_app.py`](examples/python_app.py) — auto-reseeding `QuantumCSPRNG`, WireGuard & Differential Privacy
+- [`clients/c/`](clients/c/) — single-header POSIX C11 client (`qrng_fwht.h`) with explicit RAM zeroing (`qrng_secure_zero`) + OpenSSL 3 constant-time `EVP_RSA_gen` example
+- [`clients/cpp/`](clients/cpp/) — header-only C++17 `UniformRandomBitGenerator` (`qrng::QuantumEngine`) for `<random>` + Monte Carlo example
+- [`clients/rust/`](clients/rust/) — `qrng-fwht-client` crate implementing `rand_core::RngCore + CryptoRng` + `ZeroizeOnDrop` + constant-time `rsa` RSA-2048 example
 - [`examples/go_rsa_client.go`](examples/go_rsa_client.go) — plugs `qrng serve` directly into Go's constant-time `crypto/rsa.GenerateKey(qrngReader, 4096)` via `io.Reader`
 - [`examples/openssl_quantum_rsa.sh`](examples/openssl_quantum_rsa.sh) — seeds OpenSSL's constant-time C `genpkey` RSA-4096 from `/v1/seed`
 - [`examples/node_client.mjs`](examples/node_client.mjs) — zero-dependency Node.js (`fetch`) client

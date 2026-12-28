@@ -25,3 +25,10 @@ id_ed25519*
 .DS_Store
 .vscode/
 .idea/
+
+# Native client build outputs (C / C++ / Rust)
+clients/rust/target/
+clients/rust/Cargo.lock
+clients/c/example_basic
+clients/c/example_openssl_rsa
+clients/cpp/example_monte_carlo

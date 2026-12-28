@@ -31,3 +31,22 @@ jobs:
 
       - name: Build sdist & wheel (PyPI readiness check)
         run: python -m build
+
+  c-cpp-rust-clients:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build C11 & OpenSSL 3 examples (-Wall -Wextra -Werror)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+          make -C clients/c example_basic example_openssl_rsa
+
+      - name: Build C++17 UniformRandomBitGenerator example (-Wall -Wextra -Werror)
+        run: make -C clients/cpp example_monte_carlo
+
+      - name: Test & build Rust rand_core::CryptoRng client crate
+        working-directory: clients/rust
+        run: |
+          cargo test
+          cargo check --examples

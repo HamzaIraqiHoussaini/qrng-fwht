@@ -1,0 +1,14 @@
+[package]
+name = "qrng-fwht-client"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "Drop-in rand_core::CryptoRng + ZeroizeOnDrop Rust client for the qrng-fwht audited quantum entropy daemon"
+repository = "https://github.com/HamzaIraqiHoussaini/qrng-fwht"
+
+[dependencies]
+rand_core = "0.6"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+rsa = "0.9"
