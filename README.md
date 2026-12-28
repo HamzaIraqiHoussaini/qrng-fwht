@@ -226,6 +226,24 @@ qrng serve --auto-refill --refill-mode ibm
 qrng budget --minutes 10
 ```
 
+### Live Measured Wide-Chip Hardware Benchmark (`ibm_kingston`, Job `dcpcmhss3rfc73bj2t6g`)
+
+A single **80-qubit × 3 mid-circuit reset rounds × 32,768 shots** wide-chip job on IBM Heron R2 (`ibm_kingston`, selecting the 80 lowest-readout-error physical qubits + real heavy-hex coupling subsets) produced:
+
+| Metric | Live Measured Result (`ibm_kingston`) |
+| :--- | :--- |
+| **Raw quantum bits harvested** | **7,864,320 bits** (1 job) |
+| **IBM billed QPU time (`qpu_charge_time_seconds`)** | **11.0 s** (`8.848 s` raw silicon circuit time) |
+| **Local FWHT + SP 800-90B + FFT Toeplitz time** | **0.538 s** |
+| **Cross-block pairwise crosstalk flagged** | **0 pairs** (`max|r| = 0.0422`) |
+| **NIST SP 800-90B continuous health gate** | **PASS (`79/80` channels)** — 1 noisy qubit auto-excluded |
+| **Certified min-entropy rate** | **88.67%** (`0.88673` certified bits / raw bit) |
+| **Extracted certified entropy (\(\varepsilon \le 2^{-64}\))** | **6,182,799 bits (772,849 bytes / 754.7 KiB)** |
+| **Measured certified throughput** | **562,073 bits / billed QPU-sec** (**698,748 bits / silicon-sec**) |
+| **10 free IBM QPU minutes (600 s) yield** | **40.20 MiB** pure certified quantum entropy (**1,317,357** fresh 256-bit RBG3 reseeds = **80.4 GiB** RBG3 output) |
+
+Full reproducible benchmark summary & public receipt (no private entropy): [`experiments/wide_chip_benchmark/`](experiments/wide_chip_benchmark/).
+
 ---
 
 ## Repository Structure

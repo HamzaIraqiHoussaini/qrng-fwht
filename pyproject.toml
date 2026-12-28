@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qrng-fwht"
-version = "0.2.0"
+version = "0.2.1"
 description = "Audited Quantum True RNG (FWHT Crosstalk Audit, NIST SP 800-90A/B/C RBG3 QEaaS, RSA/ML-KEM/SSH/WireGuard & Differential Privacy)"
 readme = "README.md"
 license = "MIT"
