@@ -1,10 +1,13 @@
-"""Command-line interface (`qrng`) for harvesting, verifying, and using certified quantum randomness."""
+"""Command-line interface (`qrng`) for harvesting, verifying, serving, and using certified quantum randomness."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import signal
 import sys
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +19,15 @@ from .csprng import (
     consume_pool_bytes_atomic,
     save_verified_pool,
 )
+from .everyday import (
+    QuantumDifferentialPrivacy,
+    generate_recovery_passphrase,
+    generate_ssh_ed25519_keypair,
+    generate_symmetric_key,
+    generate_wireguard_keypair,
+)
 from .fwht_audit import audit_shots_fwht
+from .health_tests import run_sp800_90b_health_tests
 from .quantum_random import QuantumRandom
 from .quantum_source import (
     build_crosstalk_noise_model,
@@ -24,6 +35,7 @@ from .quantum_source import (
     sample_aer,
     sample_ibm_hardware,
 )
+from .server import QEaaSClient, QEaaSEngine, create_qeaas_http_server
 from .toeplitz_fft import ToeplitzFFTExtractor
 
 DEFAULT_POOL_DIR = Path.home() / ".qrng_fwht"
@@ -42,7 +54,7 @@ def _lag1_max_abs_corr(shots: np.ndarray) -> float:
 
 
 def cmd_harvest(args: argparse.Namespace) -> int:
-    """Harvest quantum shots, run disjoint FWHT + connected cumulant audit, extract & seal receipt."""
+    """Harvest quantum shots, run disjoint FWHT + SP 800-90B RCT/APT audit, extract & seal receipt."""
     qc = build_y_basis_qrng_circuit(num_qubits=args.qubits)
 
     if args.sim:
@@ -72,8 +84,27 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     )
     lag1 = _lag1_max_abs_corr(audit_batch.shots)
 
-    raw_bits = extract_batch.shots.reshape(-1)
     entropy_rate_per_bit = audit_report.certified_entropy_per_shot / float(batch.num_qubits)
+    health_report = run_sp800_90b_health_tests(
+        extract_batch.shots,
+        assumed_h_per_bit=max(0.1, min(1.0, entropy_rate_per_bit)),
+        alpha=2.0 ** -20,
+        apt_window_size=512,
+        max_failed_channel_fraction=0.10,
+    )
+
+    if not health_report.passed and not getattr(args, "allow_degraded", False):
+        print(audit_report.format_summary(), file=sys.stderr)
+        print(health_report.format_summary(), file=sys.stderr)
+        print(
+            "ERROR: Fail-closed abort — NIST SP 800-90B RCT/APT health gate rejected this quantum batch.",
+            file=sys.stderr,
+        )
+        return 3
+
+    # Exclude individual failed channels (if within the <=10% gating limit) before extraction.
+    healthy_cols = health_report.passed_channels if health_report.passed_channels else list(range(batch.num_qubits))
+    raw_bits = extract_batch.shots[:, healthy_cols].reshape(-1)
     extractor = ToeplitzFFTExtractor(security_epsilon=args.epsilon)
     extraction = extractor.extract(raw_bits, certified_entropy_rate_per_bit=entropy_rate_per_bit)
     pool_bytes = extraction.to_bytes()
@@ -90,6 +121,7 @@ def cmd_harvest(args: argparse.Namespace) -> int:
         ibm_job_id=ibm_job_id,
         physical_qubits=physical_qubits,
         lag1_max_abs_r=lag1,
+        extra_metadata={"sp800_90b_health_tests": health_report.to_dict()},
     )
 
     pool_path, receipt_path = save_verified_pool(
@@ -101,6 +133,7 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 
     ver = receipt.verify(initial_pool_bytes=pool_bytes)
     print(audit_report.format_summary())
+    print(health_report.format_summary())
     print(f"  Temporal lag-1 max|r|: {lag1:.4f}")
     print(
         f"  Extracted certified  : {extraction.extracted_bits_produced:,} bits "
@@ -151,12 +184,28 @@ def cmd_verify(args: argparse.Namespace) -> int:
     res = receipt.verify(pool_file_payload=pool_payload)
     src = receipt.payload.get("source", {})
     ext = receipt.payload.get("extraction", {})
+    meta = receipt.payload.get("metadata", {})
+    ht = meta.get("sp800_90b_health_tests")
+
     print(res.format_summary())
     print(f"  Backend              : {src.get('backend_name')} (job_id={src.get('ibm_job_id')})")
     print(f"  Created UTC          : {receipt.payload.get('created_utc')}")
-    print(f"  Certified output     : {ext.get('output_bits'):,} bits ({ext.get('output_bytes'):,} bytes, eps <= {ext.get('epsilon_bound'):.2e})")
+    print(
+        f"  Certified output     : {ext.get('output_bits'):,} bits "
+        f"({ext.get('output_bytes'):,} bytes, eps <= {ext.get('epsilon_bound'):.2e})"
+    )
+    if ht:
+        print(
+            f"  SP 800-90B RCT/APT   : {'PASS' if ht.get('passed') else 'FAIL'} "
+            f"({len(ht.get('passed_channels', []))}/{ht.get('num_channels')} channels, "
+            f"worst run={ht.get('worst_max_run_length')}/{ht.get('rct_cutoff')}, "
+            f"worst APT={ht.get('worst_apt_window_count')}/{ht.get('apt_cutoff')})"
+        )
     if pool_payload is not None:
-        print(f"  Pool status on disk  : {pool_payload.get('remaining_bytes', 0):,} / {pool_payload.get('initial_bytes', '?')} bytes remaining")
+        print(
+            f"  Pool status on disk  : {pool_payload.get('remaining_bytes', 0):,} / "
+            f"{pool_payload.get('initial_bytes', '?')} bytes remaining"
+        )
     return 0 if res.ok else 1
 
 
@@ -172,13 +221,32 @@ def cmd_status(args: argparse.Namespace) -> int:
     aud = cert.get("audit", {})
     k2 = aud.get("connected_cumulants", {}).get("2", {})
     k3 = aud.get("connected_cumulants", {}).get("3", {})
+    ht = cert.get("metadata", {}).get("sp800_90b_health_tests")
 
     print(f"Quantum Pool Status: {pool_path}")
-    print(f"  Backend / Job ID     : {src.get('backend_name', cert.get('backend', 'unknown'))} / {src.get('ibm_job_id', cert.get('job_id', 'local'))}")
-    print(f"  Remaining bytes      : {payload.get('remaining_bytes', 0):,} bytes ({payload.get('bytes_consumed', 0):,} consumed)")
+    print(
+        f"  Backend / Job ID     : {src.get('backend_name', cert.get('backend', 'unknown'))} / "
+        f"{src.get('ibm_job_id', cert.get('job_id', 'local'))}"
+    )
+    print(
+        f"  Remaining bytes      : {payload.get('remaining_bytes', 0):,} bytes "
+        f"({payload.get('bytes_consumed', 0):,} consumed)"
+    )
     if aud:
-        print(f"  Certified H_inf      : {aud.get('certified_entropy_per_shot', 0):.3f} bits/shot (H2={aud.get('h2_per_shot_unbiased', 0):.3f})")
-        print(f"  Connected kappa_2/3  : k2 sig={k2.get('num_significant', 0)} (max={k2.get('max_abs_cumulant', 0):.4f}) | k3 sig={k3.get('num_significant', 0)} (max={k3.get('max_abs_cumulant', 0):.4f})")
+        print(
+            f"  Certified H_inf      : {aud.get('certified_entropy_per_shot', 0):.3f} bits/shot "
+            f"(H2={aud.get('h2_per_shot_unbiased', 0):.3f})"
+        )
+        print(
+            f"  Connected kappa_2/3  : k2 sig={k2.get('num_significant', 0)} "
+            f"(max={k2.get('max_abs_cumulant', 0):.4f}) | k3 sig={k3.get('num_significant', 0)} "
+            f"(max={k3.get('max_abs_cumulant', 0):.4f})"
+        )
+    if ht:
+        print(
+            f"  SP 800-90B RCT/APT   : {'PASS' if ht.get('passed') else 'FAIL'} "
+            f"({len(ht.get('passed_channels', []))}/{ht.get('num_channels')} channels)"
+        )
     if "receipt_sha256" in cert:
         ver = QuantumAuditReceipt(cert).verify(pool_file_payload=payload)
         print(f"  Receipt verification : {'PASS' if ver.ok else 'FAIL'} ({ver.receipt_sha256[:16]}...)")
@@ -197,6 +265,23 @@ def _open_rng_from_pool(pool_path: Path, *, strict: bool, strict_bytes_needed: i
         seed_bytes=32,
         consume=True,
         mix_os_entropy=mix_os,
+    )
+
+
+def _open_everyday_rng(args: argparse.Namespace) -> QuantumCSPRNG:
+    """Open a QuantumCSPRNG either from a running `qrng serve` daemon or a local `.qpool.json`."""
+    server_url = getattr(args, "server", None)
+    if server_url:
+        client = QEaaSClient(server_url, api_key=getattr(args, "api_key", None))
+        return client.create_local_csprng(mix_os_entropy=not getattr(args, "no_os_mix", False))
+    pool_path = Path(args.pool)
+    if not pool_path.exists():
+        raise FileNotFoundError(f"Quantum pool not found at {pool_path}. Run `qrng harvest` first.")
+    return QuantumCSPRNG.from_pool_file(
+        pool_path,
+        seed_bytes=32,
+        consume=True,
+        mix_os_entropy=not getattr(args, "no_os_mix", False),
     )
 
 
@@ -220,19 +305,16 @@ def cmd_gen(args: argparse.Namespace) -> int:
     elif kind == "urlsafe":
         nbytes = args.bytes
         rng = _open_rng_from_pool(pool_path, strict=strict, strict_bytes_needed=nbytes * count, mix_os=mix_os)
-        import base64
         for _ in range(count):
             print(base64.urlsafe_b64encode(rng.randbytes(nbytes)).rstrip(b"=").decode("ascii"))
     elif kind == "uuid":
         rng = _open_rng_from_pool(pool_path, strict=strict, strict_bytes_needed=16 * count, mix_os=mix_os)
-        import uuid
         for _ in range(count):
             b = bytearray(rng.randbytes(16))
             b[6] = (b[6] & 0x0F) | 0x40
             b[8] = (b[8] & 0x3F) | 0x80
             print(str(uuid.UUID(bytes=bytes(b))))
     elif kind == "password":
-        # Over-allocate headroom in strict mode for rejection sampling.
         est_bytes = max(32, args.length * 2 * count)
         rng = _open_rng_from_pool(pool_path, strict=strict, strict_bytes_needed=est_bytes, mix_os=mix_os)
         for _ in range(count):
@@ -259,21 +341,243 @@ def cmd_gen(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Start the NIST SP 800-90C RBG3 fail-closed Quantum Entropy-as-a-Service (QEaaS) daemon."""
+    pool_path = Path(args.pool)
+    if not pool_path.exists():
+        print(f"Error: pool not found at {pool_path}. Run `qrng harvest` first.", file=sys.stderr)
+        return 2
+
+    engine = QEaaSEngine(
+        pool_path,
+        state_dir=args.state_dir,
+        seed_bytes=args.seed_bytes,
+        reseed_interval_bytes=args.reseed_bytes,
+        reseed_interval_requests=args.reseed_requests,
+        reseed_interval_seconds=args.reseed_seconds,
+        mix_os_entropy=not args.no_os_mix,
+    )
+    server = create_qeaas_http_server(
+        engine,
+        host=args.host,
+        port=args.port,
+        api_key=args.api_key,
+    )
+    server.verbose_logging = not args.quiet  # type: ignore[attr-defined]
+    st = engine.health_status()
+
+    print(f"qrng-fwht QEaaS daemon listening on http://{args.host}:{args.port}")
+    print(f"  Standard             : {st['standard']} (fail-closed HTTP 503)")
+    print(f"  Quantum Source       : {st['backend_name']} (job_id={st['ibm_job_id']})")
+    print(f"  Pool remaining       : {st['pool_remaining_bytes']:,} bytes (epoch={st['reseed_epoch']})")
+    print(f"  Attestation Ed25519  : {st['attestation_key_fingerprint']}...")
+    print(f"  Auth                 : {'Bearer token enabled' if args.api_key else 'open (localhost)'}")
+    print("  Endpoints            : /v1/health, /v1/random, /v1/seed, /v1/uuid, /v1/int, /v1/ledger, /v1/receipt")
+
+    def _shutdown(_signum: int, _frame: object) -> None:
+        print("\nShutting down QEaaS server cleanly...")
+        server.shutdown()
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
+def cmd_keygen(args: argparse.Namespace) -> int:
+    """Generate everyday cryptographic keys & passphrases with quantum provenance receipts."""
+    try:
+        rng = _open_everyday_rng(args)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    kind = args.kind
+    if kind == "ssh-ed25519":
+        bundle = generate_ssh_ed25519_keypair(rng, comment=args.comment)
+        if args.out:
+            priv_p, pub_p, rec_p = bundle.save(args.out)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "private_key_path": str(priv_p),
+                            "public_key_path": str(pub_p),
+                            "receipt_path": str(rec_p),
+                            "fingerprint_sha256": bundle.fingerprint_sha256,
+                            "public_key": bundle.public_key_openssh,
+                            "receipt": bundle.receipt,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"Generated quantum-seeded OpenSSH Ed25519 keypair:")
+                print(f"  Private key (0600) : {priv_p}")
+                print(f"  Public key         : {pub_p}")
+                print(f"  Provenance receipt : {rec_p}")
+                print(f"  Fingerprint        : {bundle.fingerprint_sha256}")
+                print(f"  Public key line    : {bundle.public_key_openssh}")
+        else:
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "fingerprint_sha256": bundle.fingerprint_sha256,
+                            "public_key": bundle.public_key_openssh,
+                            "private_key_openssh": bundle.private_key_openssh,
+                            "receipt": bundle.receipt,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(bundle.private_key_openssh, end="")
+                print(f"# Public key  : {bundle.public_key_openssh}")
+                print(f"# Fingerprint : {bundle.fingerprint_sha256}")
+                print(f"# Receipt     : {bundle.receipt['key_receipt_sha256']}")
+        return 0
+
+    if kind == "wireguard":
+        wg = generate_wireguard_keypair(rng)
+        if args.save_receipt:
+            Path(args.save_receipt).write_text(json.dumps(wg.receipt, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "private_key": wg.private_key_b64,
+                        "public_key": wg.public_key_b64,
+                        "receipt": wg.receipt,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"PrivateKey = {wg.private_key_b64}")
+            print(f"PublicKey  = {wg.public_key_b64}")
+            print(f"Receipt    = {wg.receipt['key_receipt_sha256']}")
+        return 0
+
+    if kind in ("aes256", "api-key"):
+        prefix = args.prefix if kind == "api-key" else ""
+        sym = generate_symmetric_key(rng, num_bytes=args.bytes, prefix=prefix)
+        if args.save_receipt:
+            Path(args.save_receipt).write_text(json.dumps(sym.receipt, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "key_id": sym.key_id,
+                        "entropy_bits": sym.entropy_bits,
+                        "token": sym.token,
+                        "key_hex": sym.key_hex,
+                        "key_b64": sym.key_b64,
+                        "receipt": sym.receipt,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            if kind == "api-key":
+                print(sym.token)
+            else:
+                print(f"Key (hex)  : {sym.key_hex}")
+                print(f"Key (b64)  : {sym.key_b64}")
+            print(f"Key ID     : {sym.key_id}")
+            print(f"Receipt    : {sym.receipt['key_receipt_sha256']}")
+        return 0
+
+    if kind == "passphrase":
+        pp = generate_recovery_passphrase(rng, num_entropy_words=args.words, separator=args.sep)
+        if args.save_receipt:
+            Path(args.save_receipt).write_text(json.dumps(pp.receipt, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "phrase": pp.phrase,
+                        "entropy_bits": pp.entropy_bits,
+                        "checksum_word": pp.checksum_word,
+                        "fingerprint": pp.fingerprint,
+                        "receipt": pp.receipt,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(pp.phrase)
+            print(
+                f"# Entropy: {pp.entropy_bits} bits ({args.words} quantum words + 1 SHA-256 checksum word '{pp.checksum_word}')"
+            )
+            print(f"# Fingerprint: {pp.fingerprint} | Receipt: {pp.receipt['key_receipt_sha256']}")
+        return 0
+
+    print(f"Unknown keygen kind: {kind}", file=sys.stderr)
+    return 2
+
+
+def cmd_dp(args: argparse.Namespace) -> int:
+    """Generate quantum-seeded Differential Privacy (Laplace or Gaussian) privatized values."""
+    try:
+        rng = _open_everyday_rng(args)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    dp = QuantumDifferentialPrivacy(rng)
+    mech = args.mechanism
+    outputs: list[dict[str, float]] = []
+
+    for _ in range(args.count):
+        if mech == "laplace":
+            noise = dp.laplace_noise(sensitivity=args.sensitivity, epsilon=args.epsilon)
+            sigma = None
+        else:
+            sigma = dp.gaussian_sigma(sensitivity=args.sensitivity, epsilon=args.epsilon, delta=args.delta)
+            noise = dp.gaussian_noise(sensitivity=args.sensitivity, epsilon=args.epsilon, delta=args.delta)
+        noisy_val = args.value + noise
+        outputs.append({"value": args.value, "noise": noise, "privatized": noisy_val})
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "mechanism": mech,
+                    "sensitivity": args.sensitivity,
+                    "epsilon": args.epsilon,
+                    "delta": None if mech == "laplace" else args.delta,
+                    "sigma": sigma,
+                    "results": outputs,
+                },
+                indent=2,
+            )
+        )
+    else:
+        for row in outputs:
+            print(f"{row['privatized']:.6f}  (true={row['value']:.6f}, noise={row['noise']:+.6f})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="qrng",
-        description="Certified Quantum True RNG & Hybrid CSPRNG (FWHT Crosstalk Audit + FFT Toeplitz + Audit Receipts).",
+        description="Certified Quantum True RNG, NIST SP 800-90C QEaaS Daemon & Everyday Crypto/DP Toolkit.",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
     # harvest
-    h = sub.add_parser("harvest", help="Harvest quantum shots, audit crosstalk, extract pool & seal receipt.")
+    h = sub.add_parser("harvest", help="Harvest quantum shots, audit crosstalk & SP 800-90B health, extract pool.")
     h.add_argument("--sim", action="store_true", help="Use local Qiskit Aer simulator instead of IBM hardware.")
     h.add_argument("--backend", type=str, default="ibm_kingston", help="IBM Quantum backend name.")
     h.add_argument("--qubits", type=int, default=8, help="Number of qubits (default: 8).")
     h.add_argument("--shots", type=int, default=16384, help="Total shots (split disjointly into audit & extract).")
     h.add_argument("--audit-fraction", type=float, default=0.5, help="Fraction of shots used strictly for audit.")
     h.add_argument("--epsilon", type=float, default=2.0 ** -64, help="Leftover Hash security target.")
+    h.add_argument("--allow-degraded", action="store_true", help="Proceed even if SP 800-90B health gate fails.")
     h.add_argument("--out", type=Path, default=DEFAULT_POOL_PATH, help="Output .qpool.json path.")
     h.add_argument("--receipt", type=Path, default=None, help="Optional explicit .qreceipt.json path.")
     h.set_defaults(func=cmd_harvest)
@@ -301,6 +605,53 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--count", type=int, default=1, help="Number of values to generate.")
     g.add_argument("--items", type=str, default="A,B,C,D,E", help="Comma-separated items for `shuffle`.")
     g.set_defaults(func=cmd_gen)
+
+    # serve (Option A: NIST SP 800-90C RBG3 QEaaS HTTP Daemon)
+    sv = sub.add_parser("serve", help="Run a fail-closed NIST SP 800-90C RBG3 Quantum Entropy-as-a-Service HTTP server.")
+    sv.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to .qpool.json.")
+    sv.add_argument("--state-dir", type=Path, default=None, help="Directory for host_secret.key, Ed25519 key & reseed ledger.")
+    sv.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    sv.add_argument("--port", type=int, default=8742, help="Bind port (default: 8742).")
+    sv.add_argument("--api-key", type=str, default=None, help="Optional Bearer token for API authentication.")
+    sv.add_argument("--seed-bytes", type=int, default=32, help="Quantum bytes consumed per RBG3 reseed (default: 32).")
+    sv.add_argument("--reseed-bytes", type=int, default=65536, help="Max output bytes before forcing reseed.")
+    sv.add_argument("--reseed-requests", type=int, default=10000, help="Max requests before forcing reseed.")
+    sv.add_argument("--reseed-seconds", type=float, default=3600.0, help="Max seconds before forcing reseed.")
+    sv.add_argument("--no-os-mix", action="store_true", help="Disable local OS entropy mixing inside HKDF.")
+    sv.add_argument("--quiet", action="store_true", help="Suppress per-request HTTP access logs.")
+    sv.set_defaults(func=cmd_serve)
+
+    # keygen (Option C Part 1: Everyday Cryptographic Keys)
+    kg = sub.add_parser("keygen", help="Generate everyday SSH Ed25519, WireGuard, AES-256, API keys, or passphrases.")
+    kg.add_argument("kind", choices=["ssh-ed25519", "wireguard", "aes256", "api-key", "passphrase"])
+    kg.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to local .qpool.json.")
+    kg.add_argument("--server", type=str, default=None, help="Fetch RBG3 seed from running `qrng serve` URL instead of local pool.")
+    kg.add_argument("--api-key", type=str, default=None, help="Optional Bearer token when using --server.")
+    kg.add_argument("--no-os-mix", action="store_true", help="Disable OS entropy mixing.")
+    kg.add_argument("--out", type=Path, default=None, help="Output private key path (for ssh-ed25519; writes .pub + .keyreceipt.json).")
+    kg.add_argument("--comment", type=str, default="qrng-fwht@quantum", help="SSH public key comment.")
+    kg.add_argument("--prefix", type=str, default="qrng_live_", help="Prefix for `api-key` tokens.")
+    kg.add_argument("--bytes", type=int, default=32, help="Byte length for aes256 / api-key (default: 32).")
+    kg.add_argument("--words", type=int, default=16, help="Entropy words for passphrase (16 = 128-bit + 1 checksum word).")
+    kg.add_argument("--sep", type=str, default=" ", help="Separator between passphrase words.")
+    kg.add_argument("--save-receipt", type=Path, default=None, help="Optional path to save .keyreceipt.json.")
+    kg.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    kg.set_defaults(func=cmd_keygen)
+
+    # dp (Option C Part 2: Quantum-Seeded Differential Privacy)
+    dp = sub.add_parser("dp", help="Add quantum-seeded Laplace or Gaussian Differential Privacy noise.")
+    dp.add_argument("mechanism", choices=["laplace", "gaussian"])
+    dp.add_argument("--value", type=float, default=0.0, help="True numeric aggregate/query value (default: 0.0 for pure noise).")
+    dp.add_argument("--sensitivity", type=float, default=1.0, help="Query L1 (Laplace) or L2 (Gaussian) sensitivity.")
+    dp.add_argument("--epsilon", type=float, default=1.0, help="Privacy budget epsilon > 0.")
+    dp.add_argument("--delta", type=float, default=1e-5, help="Failure probability delta for Gaussian mechanism.")
+    dp.add_argument("--count", type=int, default=1, help="Number of noisy draws to produce.")
+    dp.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to local .qpool.json.")
+    dp.add_argument("--server", type=str, default=None, help="Fetch RBG3 seed from running `qrng serve` URL.")
+    dp.add_argument("--api-key", type=str, default=None, help="Optional Bearer token when using --server.")
+    dp.add_argument("--no-os-mix", action="store_true", help="Disable OS entropy mixing.")
+    dp.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    dp.set_defaults(func=cmd_dp)
 
     return p
 

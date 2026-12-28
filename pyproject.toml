@@ -14,6 +14,7 @@ dependencies = [
     "numpy",
     "scipy",
     "matplotlib",
+    "cryptography",
 ]
 
 [project.scripts]

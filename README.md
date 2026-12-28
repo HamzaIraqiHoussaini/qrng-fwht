@@ -161,21 +161,58 @@ python run_chip_wide_spectroscopy.py --backends ibm_kingston ibm_fez --max-tiles
 
 ---
 
+## Everyday Deployment: NIST SP 800-90C QEaaS Daemon & Crypto / Privacy Toolkit
+
+Built directly on 2025–2026 standards and hardware security findings (NIST SP 800-90B/C, *Nature* CURBy 2025, *Nature Reviews Physics* 2025, `arXiv:2612.06168`, `doi:10.5281/zenodo.25155601`), `qrng-fwht` ships with a production-pattern local **Quantum Entropy-as-a-Service (QEaaS)** daemon and everyday developer utilities:
+
+1. **NIST SP 800-90B §4.4 Continuous Health Tests (`health_tests.py`):** Every `qrng harvest` runs per-qubit Repetition Count Tests (RCT) and Adaptive Proportion Tests (APT) with a fail-closed 10% channel gate, catching stuck or crosstalk-starved qubits before extraction.
+2. **Fail-Closed NIST SP 800-90C RBG3 Daemon (`qrng serve`):**
+   - Mixes atomic quantum pool slices with OS entropy and a **never-exported local 256-bit HKDF host secret key (`chmod 0600`)**, closing the cloud-retention threat (even raw IBM job logs cannot recompute served bytes).
+   - Appends every reseed epoch to an **Ed25519-signed SHA-256 hash-chained ledger** (`/v1/ledger`), verifiable offline via `verify_ledger_chain()`.
+   - **Fails closed with `HTTP 503` + `Retry-After: 60`** if the quantum pool runs dry — never silently falling back to a classical PRNG.
+3. **Everyday Key Generation (`qrng keygen`) & Differential Privacy (`qrng dp`):**
+   - Generate real **OpenSSH Ed25519 keys**, **WireGuard Curve25519 VPN keypairs**, **AES-256 / API keys**, and **checksummed quantum recovery passphrases**, each with a `.keyreceipt.json` binding only the public fingerprint to the hardware audit receipt.
+   - Add quantum-seeded **Laplace ($\varepsilon$-DP)** and **Gaussian ($(\varepsilon,\delta)$-DP)** differential privacy noise.
+
+```bash
+# 1. Start the fail-closed local QEaaS daemon (port 8742)
+qrng serve --pool ~/.qrng_fwht/default.qpool.json --port 8742
+
+# 2. Consume quantum-seeded entropy from any language / app / container
+curl -s "http://127.0.0.1:8742/v1/health"
+curl -s "http://127.0.0.1:8742/v1/random?bytes=32&format=hex"
+curl -s "http://127.0.0.1:8742/v1/seed?bytes=32"           # forces fresh RBG3 reseed
+curl -s "http://127.0.0.1:8742/v1/ledger"                  # Ed25519-signed hash chain
+
+# 3. Generate everyday keys & Differential Privacy noise via the running daemon
+qrng keygen ssh-ed25519 --server http://127.0.0.1:8742 --out ~/.ssh/id_ed25519_quantum
+qrng keygen wireguard   --server http://127.0.0.1:8742
+qrng keygen api-key     --server http://127.0.0.1:8742 --prefix myapp_live_
+qrng keygen passphrase  --server http://127.0.0.1:8742 --words 16
+qrng dp laplace         --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5
+qrng dp gaussian        --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5 --delta 1e-5
+```
+
+---
+
 ## Repository Structure
 
 ```text
 qrng_fwht/
 ├── fwht_audit.py       # Exact O(n 2^n) FWHT, connected cumulants κ2/κ3, Clopper-Pearson H∞
+├── health_tests.py     # NIST SP 800-90B §4.4 continuous RCT & APT health tests + channel gating
 ├── spectroscopy.py     # Chip-wide heavy-hex T-junction tiler & parallel Walsh-W3 spectroscopy
 ├── toeplitz_fft.py     # O(N log N) FFT Toeplitz extractor over GF(2) (Leftover Hash Lemma)
 ├── quantum_source.py   # Y-basis QRNG, Porter-Thomas RCS, Linear XEB, Aer & IBM SamplerV2
 ├── quantum_random.py   # Strict QuantumRandom(random.Random) drop-in replacement
 ├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG) & SHA-256 Audit Receipts
-└── cli.py              # `qrng` CLI with atomic zero-reuse pool consumption
+├── server.py           # Fail-closed NIST SP 800-90C RBG3 QEaaS HTTP daemon, HKDF & Ed25519 ledger
+├── everyday.py         # Everyday SSH Ed25519, WireGuard, AES-256, passphrases & DP mechanisms
+└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp
 experiments/
 └── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots, QASM3 & figure
 tests/
-└── test_pipeline.py    # 15 unit & integration tests (FWHT, cumulants, W3 filter, spectroscopy, DRBG, CLI)
+└── test_pipeline.py    # 20 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, keygen, DP, CLI)
 ```
 
 ## License

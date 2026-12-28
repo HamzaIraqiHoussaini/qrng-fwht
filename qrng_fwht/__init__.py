@@ -7,7 +7,27 @@ from .csprng import (
     consume_pool_bytes_atomic,
     save_verified_pool,
 )
+from .everyday import (
+    QUANTUM_WORDLIST_256,
+    QuantumDifferentialPrivacy,
+    RecoveryPassphraseBundle,
+    SSHKeypairBundle,
+    SymmetricKeyBundle,
+    WireGuardKeypairBundle,
+    generate_recovery_passphrase,
+    generate_ssh_ed25519_keypair,
+    generate_symmetric_key,
+    generate_wireguard_keypair,
+    verify_recovery_passphrase,
+)
 from .fwht_audit import ConnectedCumulantStats, FWHTAuditReport, audit_shots_fwht, fwht
+from .health_tests import (
+    ChannelHealthResult,
+    HealthTestReport,
+    compute_apt_cutoff,
+    compute_rct_cutoff,
+    run_sp800_90b_health_tests,
+)
 from .quantum_random import QuantumPoolExhaustedError, QuantumRandom
 from .quantum_source import (
     PorterThomasAnalysis,
@@ -19,6 +39,14 @@ from .quantum_source import (
     sample_aer,
     sample_ibm_hardware,
 )
+from .server import (
+    QEaaSClient,
+    QEaaSEngine,
+    QEaaSResponse,
+    create_qeaas_http_server,
+    hkdf_sha256,
+    verify_ledger_chain,
+)
 from .spectroscopy import (
     TJunctionTile,
     analyze_chip_wide_spectroscopy,
@@ -29,30 +57,52 @@ from .spectroscopy import (
 from .toeplitz_fft import ExtractionResult, ToeplitzFFTExtractor
 
 __all__ = [
+    "ChannelHealthResult",
     "ConnectedCumulantStats",
     "ExtractionResult",
     "FWHTAuditReport",
+    "HealthTestReport",
     "PorterThomasAnalysis",
+    "QEaaSClient",
+    "QEaaSEngine",
+    "QEaaSResponse",
+    "QUANTUM_WORDLIST_256",
     "QuantumAuditReceipt",
     "QuantumCSPRNG",
+    "QuantumDifferentialPrivacy",
     "QuantumPoolExhaustedError",
     "QuantumRandom",
     "QuantumShotBatch",
     "ReceiptVerificationResult",
+    "RecoveryPassphraseBundle",
+    "SSHKeypairBundle",
+    "SymmetricKeyBundle",
     "TJunctionTile",
     "ToeplitzFFTExtractor",
+    "WireGuardKeypairBundle",
     "analyze_chip_wide_spectroscopy",
     "audit_shots_fwht",
     "build_crosstalk_noise_model",
     "build_parallel_w3_spectroscopy_circuits",
     "build_rcs_circuit",
     "build_y_basis_qrng_circuit",
+    "compute_apt_cutoff",
     "compute_porter_thomas_xeb",
+    "compute_rct_cutoff",
     "consume_pool_bytes_atomic",
+    "create_qeaas_http_server",
     "discover_disjoint_t_junction_tiles",
     "fwht",
+    "generate_recovery_passphrase",
+    "generate_ssh_ed25519_keypair",
+    "generate_symmetric_key",
+    "generate_wireguard_keypair",
+    "hkdf_sha256",
+    "run_sp800_90b_health_tests",
     "sample_aer",
     "sample_ibm_hardware",
     "save_verified_pool",
     "snapshot_backend_calibration",
+    "verify_ledger_chain",
+    "verify_recovery_passphrase",
 ]

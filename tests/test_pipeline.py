@@ -398,3 +398,263 @@ def test_parallel_chip_wide_w3_spectroscopy_circuits_exact() -> None:
         coeffs = fwht(probs)
         assert np.allclose(coeffs[1:7], 0.0, atol=1e-12)
         assert math.isclose(float(coeffs[7]), expected_k3, abs_tol=1e-12)
+
+
+def test_sp800_90b_rct_and_apt_catch_stuck_and_starved_qubits() -> None:
+    """NIST SP 800-90B RCT/APT cutoffs match specification and detect stuck & crosstalk-starved qubits."""
+    from qrng_fwht.health_tests import (
+        compute_apt_cutoff,
+        compute_rct_cutoff,
+        run_sp800_90b_health_tests,
+    )
+
+    # NIST SP 800-90B exact check: H=0.5, alpha=2^-20 => C_RCT = 1 + ceil(20 / 0.5) = 41
+    assert compute_rct_cutoff(0.5, alpha=2.0 ** -20) == 41
+    assert compute_rct_cutoff(1.0, alpha=2.0 ** -20) == 21
+    apt_c = compute_apt_cutoff(0.85, window_size=512, alpha=2.0 ** -20)
+    assert 300 < apt_c < 400
+
+    rng = np.random.default_rng(2026)
+    clean_shots = rng.integers(0, 2, size=(4096, 10), dtype=np.uint8)
+    clean_rep = run_sp800_90b_health_tests(clean_shots, assumed_h_per_bit=0.80)
+    assert clean_rep.passed
+    assert clean_rep.failed_channels == []
+
+    # Inject a stuck qubit (channel 0) -> must fail RCT; 1/10 = 10% still within 10% gate!
+    stuck_shots = clean_shots.copy()
+    stuck_shots[100:160, 0] = 1
+    stuck_rep = run_sp800_90b_health_tests(stuck_shots, assumed_h_per_bit=0.80)
+    assert not stuck_rep.channel_results[0].rct_passed
+    assert 0 in stuck_rep.failed_channels
+    assert stuck_rep.passed  # 10% <= 10% allowed
+
+    # Inject Sharif (Dec 2026) crosstalk entropy starvation P(1)=0.21 on 2/10 channels -> APT catches & rejects batch!
+    starved = clean_shots.copy()
+    starved[:, 1] = (rng.random(4096) < 0.21).astype(np.uint8)
+    starved[:, 2] = (rng.random(4096) < 0.21).astype(np.uint8)
+    starved_rep = run_sp800_90b_health_tests(starved, assumed_h_per_bit=0.85)
+    assert not starved_rep.channel_results[1].apt_passed
+    assert not starved_rep.channel_results[2].apt_passed
+    assert not starved_rep.passed  # 20% > 10% gate => fail-closed!
+
+
+def test_qeaas_http_server_rbg3_ledger_and_fail_closed_503(tmp_path) -> None:
+    """QEaaS HTTP daemon enforces RBG3 HKDF conditioning, signed hash-chained ledger, auth, and fail-closed 503."""
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from qrng_fwht.csprng import QuantumAuditReceipt, save_verified_pool
+    from qrng_fwht.server import (
+        QEaaSClient,
+        QEaaSEngine,
+        create_qeaas_http_server,
+        verify_ledger_chain,
+    )
+
+    # Create a small verified 96-byte quantum pool (enough for 3 x 32-byte RBG3 seeds: init + 2 PR reseeds).
+    qc = build_y_basis_qrng_circuit(num_qubits=6)
+    batch = sample_aer(qc, num_shots=2048, noise_model=None, seed_simulator=11)
+    audit_b, ext_b = batch.split(0.5)
+    report = audit_shots_fwht(audit_b.shots)
+    ext = ToeplitzFFTExtractor(security_epsilon=2.0 ** -64).extract(
+        ext_b.shots.reshape(-1), report.certified_entropy_rate
+    )
+    pool_bytes = ext.to_bytes()[:96]
+    receipt = QuantumAuditReceipt.create(
+        backend_name="aer_sim_test",
+        circuit_type="y_basis_qrng",
+        num_qubits=6,
+        num_audit_shots=audit_b.num_shots,
+        num_extract_shots=ext_b.num_shots,
+        audit_report=report,
+        extraction=ext,
+        audit_shots=audit_b.shots,
+    )
+
+    pool_a = tmp_path / "srv_a" / "test.qpool.json"
+    pool_b = tmp_path / "srv_b" / "test.qpool.json"
+    save_verified_pool(pool_bytes, receipt, pool_a)
+    save_verified_pool(pool_bytes, receipt, pool_b)
+
+    # Two independent engines given the EXACT SAME raw quantum bytes (and mix_os_entropy=False)
+    # must diverge completely because of their unique never-exported HKDF host secret keys!
+    eng_a = QEaaSEngine(pool_a, state_dir=tmp_path / "srv_a", mix_os_entropy=False)
+    eng_b = QEaaSEngine(pool_b, state_dir=tmp_path / "srv_b", mix_os_entropy=False)
+    assert eng_a.generate_bytes(32).data != eng_b.generate_bytes(32).data
+
+    # Start live HTTP server on ephemeral port with Bearer token authentication.
+    token = "test-secret-bearer-token"
+    srv = create_qeaas_http_server(eng_a, host="127.0.0.1", port=0, api_key=token)
+    srv.verbose_logging = False
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        # Unauthenticated /v1/random must return 401
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base_url}/v1/random?bytes=16")
+        assert exc_info.value.code == 401
+
+        client = QEaaSClient(base_url, api_key=token)
+        h = client.health()
+        assert h["status"] == "ok"
+        assert h["hkdf_host_conditioned"] is True
+        assert h["pool_remaining_bytes"] == 64  # 96 - 32 (init)
+
+        # Normal /v1/random + 2 prediction-resistance /v1/seed calls exhaust remaining 64 bytes cleanly.
+        b1, meta1 = client.fetch_bytes(32)
+        assert len(b1) == 32
+        assert meta1["reseed_epoch"] == 1
+
+        s1, m1 = client.fetch_seed(32)
+        assert len(s1) == 32 and m1["reseed_epoch"] == 2 and m1["rbg_mode"] == "RBG3-PredictionResistance"
+
+        s2, m2 = client.fetch_seed(32)
+        assert len(s2) == 32 and m2["reseed_epoch"] == 3 and m2["pool_remaining_bytes"] == 0
+
+        # Next /v1/seed MUST FAIL CLOSED with HTTP 503 (QuantumPoolExhaustedError)!
+        with pytest.raises(QuantumPoolExhaustedError):
+            client.fetch_seed(32)
+
+        # Verify hash-chained Ed25519-signed reseed ledger offline!
+        ledger = client.ledger()
+        assert ledger["chain_verified"] is True
+        assert len(ledger["entries"]) == 3
+        ok, errs = verify_ledger_chain(ledger["entries"], ledger["attestation_ed25519_public_key_b64"])
+        assert ok and not errs
+
+        # Tampering with one entry must break offline verification!
+        tampered = json.loads(json.dumps(ledger["entries"]))
+        tampered[1]["reason"] = "forged"
+        ok_bad, errs_bad = verify_ledger_chain(tampered, ledger["attestation_ed25519_public_key_b64"])
+        assert not ok_bad and len(errs_bad) > 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_everyday_keygen_ssh_wireguard_symmetric_and_passphrase(tmp_path) -> None:
+    """Quantum-seeded OpenSSH Ed25519, WireGuard X25519, AES-256, API keys, and checksummed passphrases."""
+    import base64
+    import os
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    from qrng_fwht.csprng import QuantumCSPRNG
+    from qrng_fwht.everyday import (
+        generate_recovery_passphrase,
+        generate_ssh_ed25519_keypair,
+        generate_symmetric_key,
+        generate_wireguard_keypair,
+        verify_recovery_passphrase,
+    )
+
+    rng = QuantumCSPRNG(os.urandom(32), receipt={"source": {"backend_name": "ibm_kingston", "ibm_job_id": "job_demo"}})
+
+    # 1. OpenSSH Ed25519 keypair
+    ssh = generate_ssh_ed25519_keypair(rng, comment="hamza@ibm_kingston")
+    priv_p, pub_p, rec_p = ssh.save(tmp_path / "id_ed25519_quantum")
+    assert (priv_p.stat().st_mode & 0o777) == 0o600
+    loaded_priv = serialization.load_ssh_private_key(priv_p.read_bytes(), password=None)
+    loaded_pub = serialization.load_ssh_public_key(pub_p.read_bytes())
+    sig = loaded_priv.sign(b"quantum-signed-message")
+    loaded_pub.verify(sig, b"quantum-signed-message")
+    rec_text = rec_p.read_text(encoding="utf-8")
+    assert ssh.fingerprint_sha256 in rec_text
+    assert "BEGIN OPENSSH PRIVATE KEY" not in rec_text  # receipt NEVER contains private material!
+
+    # 2. WireGuard X25519 keypair
+    wg = generate_wireguard_keypair(rng)
+    raw_priv = base64.b64decode(wg.private_key_b64)
+    assert len(raw_priv) == 32
+    assert (raw_priv[0] & 7) == 0 and (raw_priv[31] & 128) == 0 and (raw_priv[31] & 64) == 64
+    derived_pub = base64.b64encode(
+        X25519PrivateKey.from_private_bytes(raw_priv).public_key().public_bytes(
+            encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+        )
+    ).decode("ascii")
+    assert derived_pub == wg.public_key_b64
+
+    # 3. Symmetric key & prefixed API token
+    api = generate_symmetric_key(rng, num_bytes=32, prefix="qrng_live_")
+    assert api.token.startswith("qrng_live_")
+    assert api.entropy_bits == 256
+    assert api.key_id.startswith("qid_")
+
+    # 4. Recovery passphrase + SHA-256 checksum validation
+    pp = generate_recovery_passphrase(rng, num_entropy_words=16)
+    assert pp.entropy_bits == 128
+    assert len(pp.phrase.split()) == 17  # 16 entropy words + 1 checksum word
+    assert verify_recovery_passphrase(pp.phrase) is True
+    # Flip last word -> checksum must fail!
+    bad_words = pp.phrase.split()
+    bad_words[-1] = "acorn" if bad_words[-1] != "acorn" else "agate"
+    assert verify_recovery_passphrase(" ".join(bad_words)) is False
+
+
+def test_quantum_differential_privacy_laplace_and_gaussian_distributions() -> None:
+    """QuantumDifferentialPrivacy produces statistically exact Laplace and Gaussian moments."""
+    import os
+    from qrng_fwht.csprng import QuantumCSPRNG
+    from qrng_fwht.everyday import QuantumDifferentialPrivacy
+
+    rng = QuantumCSPRNG(os.urandom(32))
+    dp = QuantumDifferentialPrivacy(rng)
+
+    # Laplace(0, b = sensitivity/epsilon = 4.0) -> mean 0, variance 2*b^2 = 32.0
+    lap = np.array([dp.laplace_noise(sensitivity=2.0, epsilon=0.5) for _ in range(10000)])
+    assert abs(float(np.mean(lap))) < 0.25
+    assert abs(float(np.var(lap)) - 32.0) < 2.5
+
+    # Gaussian(0, sigma^2) for sensitivity=1.0, eps=0.5, delta=1e-5
+    sigma = dp.gaussian_sigma(sensitivity=1.0, epsilon=0.5, delta=1e-5)
+    gau = np.array([dp.gaussian_noise(sensitivity=1.0, epsilon=0.5, delta=1e-5) for _ in range(10000)])
+    assert abs(float(np.mean(gau))) < 0.35
+    assert abs(float(np.std(gau)) - sigma) / sigma < 0.04
+
+
+def test_cli_keygen_and_dp_via_live_qeaas_server(tmp_path, capsys) -> None:
+    """Full end-to-end CLI: harvest (with SP 800-90B) -> live QEaaS server -> keygen & dp clients."""
+    import json
+    import threading
+    from qrng_fwht.cli import main as cli_main
+    from qrng_fwht.server import QEaaSEngine, create_qeaas_http_server
+
+    pool_path = tmp_path / "e2e.qpool.json"
+    assert cli_main(["harvest", "--sim", "--qubits", "6", "--shots", "4096", "--out", str(pool_path)]) == 0
+    assert cli_main(["verify", str(pool_path)]) == 0
+
+    engine = QEaaSEngine(pool_path, state_dir=tmp_path / "state")
+    srv = create_qeaas_http_server(engine, host="127.0.0.1", port=0)
+    srv.verbose_logging = False
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.1:{port}"
+        ssh_out = tmp_path / "my_quantum_id"
+        capsys.readouterr()
+        assert cli_main(["keygen", "ssh-ed25519", "--server", url, "--out", str(ssh_out), "--json"]) == 0
+        out_ssh = json.loads(capsys.readouterr().out)
+        assert out_ssh["fingerprint_sha256"].startswith("SHA256:")
+        assert Path(out_ssh["private_key_path"]).exists()
+
+        assert cli_main(["keygen", "wireguard", "--server", url, "--json"]) == 0
+        out_wg = json.loads(capsys.readouterr().out)
+        assert len(out_wg["public_key"]) == 44
+
+        assert cli_main(["keygen", "passphrase", "--server", url, "--words", "16", "--json"]) == 0
+        out_pp = json.loads(capsys.readouterr().out)
+        assert out_pp["entropy_bits"] == 128
+
+        assert cli_main(["dp", "laplace", "--server", url, "--value", "100", "--sensitivity", "1", "--epsilon", "0.5", "--json"]) == 0
+        out_dp = json.loads(capsys.readouterr().out)
+        assert out_dp["mechanism"] == "laplace"
+        assert len(out_dp["results"]) == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

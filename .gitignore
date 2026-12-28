@@ -10,9 +10,14 @@ build/
 .mypy_cache/
 .ruff_cache/
 
-# Private quantum entropy pools & local receipts (never commit secret entropy!)
+# Private quantum entropy pools, keys & local ledgers (never commit secret entropy!)
 *.qpool.json
 *.qreceipt.json
+*.keyreceipt.json
+host_secret.key
+attestation_ed25519.pem
+reseed_ledger.jsonl
+id_ed25519*
 .env
 .env.*
 
