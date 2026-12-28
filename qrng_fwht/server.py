@@ -805,8 +805,14 @@ def create_qeaas_http_server(
     host: str = "127.0.0.1",
     port: int = 8742,
     api_key: str | None = None,
+    cors_origin: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Build a threaded stdlib HTTP server exposing the QEaaS REST API & Live Web Dashboard."""
+    """Build a threaded stdlib HTTP server exposing the QEaaS REST API & Live Web Dashboard.
+
+    CORS is same-origin only by default to prevent arbitrary websites from draining a local
+    quantum pool or requesting key material. Pass `cors_origin` only to explicitly allow a
+    trusted browser origin.
+    """
 
     class QEaaSHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -836,7 +842,9 @@ def create_qeaas_http_server(
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            if cors_origin:
+                self.send_header("Access-Control-Allow-Origin", cors_origin)
+                self.send_header("Vary", "Origin")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -902,9 +910,11 @@ def create_qeaas_http_server(
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            if cors_origin:
+                self.send_header("Access-Control-Allow-Origin", cors_origin)
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Vary", "Origin")
             self.send_header("Content-Length", "0")
             self.end_headers()
 

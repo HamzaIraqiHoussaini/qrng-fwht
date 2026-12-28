@@ -113,7 +113,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
   <div class="auth-bar">
-    <input id="apiKeyInput" type="password" placeholder="Optional Bearer token" style="width:170px" />
+    <input id="apiKeyInput" type="password" placeholder="Optional Bearer token" style="width:170px" onchange="refreshAll()" />
     <span id="statusPill" class="pill warn"><span class="dot"></span>CONNECTING</span>
   </div>
 </header>
@@ -317,6 +317,8 @@ async function genUuid() {
 }
 
 async function genKey(kind) {
+  document.getElementById('genLatency').textContent = 'Generating ' + kind + '...';
+  document.getElementById('genOutput').textContent = 'Sampling audited quantum entropy & generating ' + kind + '...';
   const r = await apiFetch(`/v1/keygen/${kind}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

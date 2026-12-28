@@ -866,5 +866,50 @@ def test_wide_chip_partitioned_fwht_multi_round_and_budget(tmp_path) -> None:
     assert cli_main(["budget", "--minutes", "10"]) == 0
 
 
+def test_security_cors_default_closed_and_refilled_pool_receipt_verification(tmp_path) -> None:
+    """Default server omits wildcard CORS, and refilled unconsumed pools verify cleanly."""
+    import threading
+    import urllib.request
+
+    from qrng_fwht.csprng import QuantumAuditReceipt, append_pool_bytes_atomic, save_verified_pool
+    from qrng_fwht.server import QEaaSEngine, create_qeaas_http_server
+
+    qc = build_y_basis_qrng_circuit(num_qubits=6)
+    batch = sample_aer(qc, num_shots=2048, noise_model=None, seed_simulator=55)
+    ab, eb = batch.split(0.5)
+    rep = audit_shots_fwht(ab.shots)
+    ext = ToeplitzFFTExtractor(security_epsilon=2.0 ** -64).extract(eb.shots.reshape(-1), rep.certified_entropy_rate)
+    receipt = QuantumAuditReceipt.create(
+        backend_name="aer_sim_cors",
+        circuit_type="y_basis_qrng",
+        num_qubits=6,
+        num_audit_shots=ab.num_shots,
+        num_extract_shots=eb.num_shots,
+        audit_report=rep,
+        extraction=ext,
+        audit_shots=ab.shots,
+    )
+    pool_path = tmp_path / "appended.qpool.json"
+    b = ext.to_bytes()
+    save_verified_pool(b, receipt, pool_path)
+    updated_payload = append_pool_bytes_atomic(pool_path, b, receipt)
+    assert updated_payload.get("bytes_consumed", 0) == 0
+    assert receipt.verify(pool_file_payload=updated_payload).ok is True
+
+    engine = QEaaSEngine(pool_path, state_dir=tmp_path / "state")
+    srv = create_qeaas_http_server(engine, host="127.0.0.1", port=0)
+    srv.verbose_logging = False
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health") as resp:
+            assert resp.headers.get("Access-Control-Allow-Origin") is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+
 
 

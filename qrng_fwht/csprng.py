@@ -210,7 +210,8 @@ class QuantumAuditReceipt:
         elif pool_file_payload is not None:
             consumed = int(pool_file_payload.get("bytes_consumed", 0))
             stored_initial = pool_file_payload.get("initial_pool_sha256")
-            if consumed == 0:
+            is_refilled = bool(pool_file_payload.get("refill_receipts"))
+            if consumed == 0 and not is_refilled:
                 raw = base64.b64decode(pool_file_payload["entropy_b64"])
                 actual_hash = _sha256_hex(raw)
                 pool_ok = hmac.compare_digest(actual_hash, expected_pool_hash)

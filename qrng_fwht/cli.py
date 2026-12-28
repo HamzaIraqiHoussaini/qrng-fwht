@@ -93,14 +93,18 @@ def cmd_harvest(args: argparse.Namespace) -> int:
         physical_qubits = batch.metadata.get("physical_qubits")
 
     if use_wide:
-        wide = audit_and_extract_wide_shots(
-            batch.shots,
-            num_qubits=args.qubits,
-            rounds=args.rounds,
-            block_size=args.block_size,
-            audit_fraction=args.audit_fraction,
-            security_epsilon=args.epsilon,
-        )
+        try:
+            wide = audit_and_extract_wide_shots(
+                batch.shots,
+                num_qubits=args.qubits,
+                rounds=args.rounds,
+                block_size=args.block_size,
+                audit_fraction=args.audit_fraction,
+                security_epsilon=args.epsilon,
+            )
+        except RuntimeError as exc:
+            print(f"ERROR: Fail-closed abort — {exc}", file=sys.stderr)
+            return 3
         # Representative worst-block FWHT report for receipt summary; full per-block metadata attached
         worst_idx = int(np.argmin([r.certified_entropy_per_shot / len(b) for r, b in zip(wide.block_reports, wide.blocks)]))
         audit_report = wide.block_reports[worst_idx]
@@ -525,6 +529,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         host=args.host,
         port=args.port,
         api_key=args.api_key,
+        cors_origin=args.cors_origin,
     )
     server.verbose_logging = not args.quiet  # type: ignore[attr-defined]
     st = engine.health_status()
@@ -993,6 +998,7 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     sv.add_argument("--port", type=int, default=8742, help="Bind port (default: 8742).")
     sv.add_argument("--api-key", type=str, default=None, help="Optional Bearer token for API authentication.")
+    sv.add_argument("--cors-origin", type=str, default=None, help="Optional trusted CORS origin (default: same-origin only).")
     sv.add_argument("--seed-bytes", type=int, default=32, help="Quantum bytes consumed per RBG3 reseed (default: 32).")
     sv.add_argument("--reseed-bytes", type=int, default=65536, help="Max output bytes before forcing reseed.")
     sv.add_argument("--reseed-requests", type=int, default=10000, help="Max requests before forcing reseed.")
