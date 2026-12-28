@@ -190,13 +190,16 @@ curl -s "http://127.0.0.1:8742/v1/random?bytes=32&format=hex"
 curl -s "http://127.0.0.1:8742/v1/seed?bytes=32"           # forces fresh RBG3 reseed
 curl -s "http://127.0.0.1:8742/v1/ledger"                  # Ed25519-signed hash chain
 
-# 5. Generate everyday keys & Differential Privacy noise via CLI or HTTP POST
+# 5. Generate everyday & Post-Quantum keys, Differential Privacy noise, or run the Crypto Attack Lab
 qrng keygen ssh-ed25519 --server http://127.0.0.1:8742 --out ~/.ssh/id_ed25519_quantum
 qrng keygen wireguard   --server http://127.0.0.1:8742
+qrng keygen rsa         --server http://127.0.0.1:8742 --bits 2048 --out ./quantum_rsa2048
+qrng keygen ml-kem      --server http://127.0.0.1:8742 --param-set 768
 qrng keygen api-key     --server http://127.0.0.1:8742 --prefix myapp_live_
 qrng keygen passphrase  --server http://127.0.0.1:8742 --words 16
 qrng dp laplace         --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5
 qrng dp gaussian        --server http://127.0.0.1:8742 --value 1420 --sensitivity 1 --epsilon 0.5 --delta 1e-5
+qrng crypto-lab         --server http://127.0.0.1:8742     # RSA Batch-GCD attack + ML-KEM CBD_2 bias audit
 ```
 
 See runnable client examples in [`examples/python_app.py`](examples/python_app.py) and [`examples/node_client.mjs`](examples/node_client.mjs).
@@ -217,7 +220,8 @@ qrng_fwht/
 ├── server.py           # Fail-closed RBG3 QEaaS HTTP daemon, HKDF, auto-refill & Ed25519 ledger
 ├── dashboard.py        # Self-contained live local Web Dashboard UI served at GET /
 ├── everyday.py         # Everyday SSH Ed25519, WireGuard, AES-256, passphrases & DP mechanisms
-└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp, install-service
+├── crypto_lab.py       # Audited RSA-2048/4096, NIST FIPS 203 ML-KEM & Batch-GCD / CBD bias lab
+└── cli.py              # `qrng` CLI: harvest, verify, status, gen, serve, keygen, dp, crypto-lab, install-service
 examples/
 ├── python_app.py       # Drop-in Python client (CSPRNG + WireGuard + Differential Privacy)
 └── node_client.mjs     # Zero-dependency Node.js client (native fetch)
@@ -226,7 +230,7 @@ docker-compose.yml      # One-command local / sidecar deployment
 experiments/
 └── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots, QASM3 & figure
 tests/
-└── test_pipeline.py    # 22 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, dashboard, auto-refill, CLI)
+└── test_pipeline.py    # 23 unit & integration tests (FWHT, SP 800-90B, RBG3 QEaaS, RSA/ML-KEM, CLI)
 ```
 
 ## License

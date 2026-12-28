@@ -158,6 +158,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button onclick="genUuid()">UUID v4</button>
         <button onclick="genKey('ssh-ed25519')">SSH Ed25519</button>
         <button onclick="genKey('wireguard')">WireGuard X25519</button>
+        <button onclick="genKey('rsa')">RSA-2048</button>
+        <button onclick="genKey('ml-kem')">ML-KEM-768 (PQC)</button>
         <button onclick="genKey('api-key')">API Key</button>
         <button onclick="genKey('passphrase')">128-bit Passphrase</button>
       </div>

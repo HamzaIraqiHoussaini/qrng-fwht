@@ -774,3 +774,44 @@ def test_cli_install_service_macos_and_linux(tmp_path) -> None:
     assert "[Unit]" in txt and "ExecStart=" in txt
 
 
+def test_audited_rsa_ml_kem_and_crypto_attack_lab(tmp_path) -> None:
+    """Audited RSA-2048 passes RSA-PSS roundtrip, ML-KEM-768 CBD_2 matches FIPS 203, and GCD attack lab works."""
+    from qrng_fwht.crypto_lab import (
+        generate_audited_rsa_keypair,
+        generate_ml_kem_seed_bundle,
+        run_ml_kem_cbd_bias_audit,
+        run_rsa_batch_gcd_attack_demo,
+    )
+    from qrng_fwht.csprng import QuantumCSPRNG
+
+    rng = QuantumCSPRNG(b"Q" * 32, mix_os_entropy=False)
+
+    # 1. Real quantum-seeded RSA-2048 keypair + RSA-PSS SHA-256 sign/verify roundtrip + file export
+    rsa_bundle = generate_audited_rsa_keypair(rng, key_size=2048)
+    assert rsa_bundle.verify_sign_roundtrip() is True
+    assert rsa_bundle.modulus_sha256.startswith("SHA256:")
+    assert rsa_bundle.receipt["details"]["fips_186_5_prime_separation_ok"] is True
+    priv_p, pub_p, rec_p = rsa_bundle.save(tmp_path / "test_rsa2048")
+    assert priv_p.exists() and pub_p.exists() and rec_p.exists()
+
+    # 2. NIST FIPS 203 ML-KEM-768 seed pair (d, z)
+    mlk = generate_ml_kem_seed_bundle(rng, param_set=768)
+    assert len(bytes.fromhex(mlk.seed_d_hex)) == 32
+    assert len(bytes.fromhex(mlk.seed_z_hex)) == 32
+    assert all(-2 <= c <= 2 for c in mlk.sample_error_poly_preview)
+
+    # 3. RSA Batch-GCD attack cracks unaudited low-entropy fleet, 0% on qrng-fwht
+    gcd_res = run_rsa_batch_gcd_attack_demo(rng, num_keys=24, prime_bits=96)
+    assert gcd_res["unaudited_low_entropy_rng"]["keys_compromised"] > 0
+    assert gcd_res["unaudited_low_entropy_rng"]["sample_live_crack"]["decrypted_plaintext"] == "SECRET_KEY_STOLEN"
+    assert gcd_res["qrng_fwht_audited_rng"]["keys_compromised"] == 0
+
+    # 4. ML-KEM CBD_2 bias audit fails raw biased QPU stream and passes qrng-fwht stream
+    cbd_res = run_ml_kem_cbd_bias_audit(rng, num_coefficients=4096, eta=2, raw_qubit_bias_p1=0.646)
+    assert cbd_res["unaudited_biased_qpu_stream"]["passes_fips203_distribution_check"] is False
+    assert cbd_res["unaudited_biased_qpu_stream"]["mean"] > 0.2
+    assert cbd_res["qrng_fwht_audited_stream"]["passes_fips203_distribution_check"] is True
+    assert abs(cbd_res["qrng_fwht_audited_stream"]["mean"]) < 0.08
+
+
+

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import signal
 import sys
 import uuid
@@ -12,6 +13,12 @@ from pathlib import Path
 
 import numpy as np
 
+from .crypto_lab import (
+    generate_audited_rsa_keypair,
+    generate_ml_kem_seed_bundle,
+    run_ml_kem_cbd_bias_audit,
+    run_rsa_batch_gcd_attack_demo,
+)
 from .csprng import (
     DEFAULT_PASSWORD_ALPHABET,
     QuantumAuditReceipt,
@@ -601,8 +608,127 @@ def cmd_keygen(args: argparse.Namespace) -> int:
             print(f"# Fingerprint: {pp.fingerprint} | Receipt: {pp.receipt['key_receipt_sha256']}")
         return 0
 
+    if kind == "rsa":
+        bundle = generate_audited_rsa_keypair(rng, key_size=args.bits)
+        bundle.verify_sign_roundtrip()
+        if args.out:
+            priv_p, pub_p, rec_p = bundle.save(args.out)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "private_key_path": str(priv_p),
+                            "public_key_path": str(pub_p),
+                            "receipt_path": str(rec_p),
+                            "modulus_sha256": bundle.modulus_sha256,
+                            "candidates_tested": bundle.candidates_tested,
+                            "receipt": bundle.receipt,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"Generated quantum-seeded RSA-{bundle.key_size} keypair (RSA-PSS self-test PASS):")
+                print(f"  Private key : {priv_p} (chmod 0600)")
+                print(f"  Public key  : {pub_p}")
+                print(f"  Receipt     : {rec_p}")
+                print(f"  Modulus FP  : {bundle.modulus_sha256}")
+                print(f"  Prime tries : {bundle.candidates_tested}")
+        else:
+            if args.save_receipt:
+                Path(args.save_receipt).write_text(json.dumps(bundle.receipt, indent=2) + "\n", encoding="utf-8")
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "key_size": bundle.key_size,
+                            "modulus_sha256": bundle.modulus_sha256,
+                            "candidates_tested": bundle.candidates_tested,
+                            "public_key_pem": bundle.public_key_pem,
+                            "private_key_pem": bundle.private_key_pem,
+                            "receipt": bundle.receipt,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"Generated quantum-seeded RSA-{bundle.key_size} (Modulus FP: {bundle.modulus_sha256})")
+                print(bundle.public_key_pem.strip())
+                print(f"Receipt SHA256: {bundle.receipt['key_receipt_sha256']}")
+        return 0
+
+    if kind == "ml-kem":
+        mlk = generate_ml_kem_seed_bundle(rng, param_set=args.param_set)
+        if args.out:
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(mlk.to_secret_dict(), indent=2) + "\n", encoding="utf-8")
+            os.chmod(out_p, 0o600)
+        if args.save_receipt:
+            Path(args.save_receipt).write_text(json.dumps(mlk.receipt, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(json.dumps(mlk.to_secret_dict(), indent=2))
+        else:
+            print(f"Generated NIST FIPS 203 ML-KEM-{mlk.param_set} root seeds (k={mlk.k_module_rank}, eta1={mlk.eta1}):")
+            print(f"  Seed ID     : {mlk.seed_id}")
+            print(f"  d (256-bit) : {mlk.seed_d_hex}")
+            print(f"  z (256-bit) : {mlk.seed_z_hex}")
+            print(f"  CBD_{mlk.eta1} poly   : {mlk.sample_error_poly_preview[:8]} ...")
+            print(f"  Receipt SHA : {mlk.receipt['key_receipt_sha256']}")
+            if args.out:
+                print(f"  Saved       : {args.out} (chmod 0600)")
+        return 0
+
     print(f"Unknown keygen kind: {kind}", file=sys.stderr)
     return 2
+
+
+def cmd_crypto_lab(args: argparse.Namespace) -> int:
+    """Run the live RSA Batch-GCD Attack Demo and NIST FIPS 203 ML-KEM CBD_2 Bias Audit."""
+    try:
+        rng = _open_everyday_rng(args)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    rsa_res = run_rsa_batch_gcd_attack_demo(rng, num_keys=args.fleet_size, prime_bits=args.prime_bits)
+    cbd_res = run_ml_kem_cbd_bias_audit(rng, num_coefficients=args.cbd_samples, eta=2)
+
+    if args.json:
+        print(json.dumps({"rsa_batch_gcd_attack": rsa_res, "ml_kem_cbd_bias_audit": cbd_res}, indent=2))
+        return 0
+
+    u_rsa = rsa_res["unaudited_low_entropy_rng"]
+    q_rsa = rsa_res["qrng_fwht_audited_rng"]
+    print("=" * 72)
+    print("  1. RSA BATCH-GCD SHARED-PRIME ATTACK ('Mining Your Ps and Qs')")
+    print("=" * 72)
+    print(f"  Fleet tested                 : {rsa_res['fleet_size']} RSA-{rsa_res['modulus_bits']} keys")
+    print(f"  Unaudited low-entropy RNG    : {u_rsa['keys_compromised']}/{rsa_res['fleet_size']} keys FACTORED ({u_rsa['compromise_rate_pct']}%)")
+    if u_rsa["sample_live_crack"]:
+        sc = u_rsa["sample_live_crack"]
+        print(
+            f"    -> Live crack (key #{sc['victim_key_index']} & #{sc['colliding_key_index']}): "
+            f"private exponent recovered, decrypted = {sc['decrypted_plaintext']!r}"
+        )
+    print(f"  qrng-fwht audited RBG3 RNG   : {q_rsa['keys_compromised']}/{rsa_res['fleet_size']} keys FACTORED ({q_rsa['compromise_rate_pct']}%)")
+
+    u_cbd = cbd_res["unaudited_biased_qpu_stream"]
+    q_cbd = cbd_res["qrng_fwht_audited_stream"]
+    print("\n" + "=" * 72)
+    print(f"  2. POST-QUANTUM {cbd_res['standard']}")
+    print("=" * 72)
+    print(
+        f"  Raw biased QPU (p1=0.646)    : mean={u_cbd['mean']:+.4f} (ideal 0.0), "
+        f"TVD={u_cbd['total_variation_distance']:.4f}, chi2={u_cbd['chi2_stat']:.1f} "
+        f"(p={u_cbd['chi2_p_value']:.2e}) -> {'PASS' if u_cbd['passes_fips203_distribution_check'] else 'FAIL'}"
+    )
+    print(
+        f"  qrng-fwht Toeplitz RBG3      : mean={q_cbd['mean']:+.4f} (ideal 0.0), "
+        f"TVD={q_cbd['total_variation_distance']:.4f}, chi2={q_cbd['chi2_stat']:.2f} "
+        f"(p={q_cbd['chi2_p_value']:.3f}) -> {'PASS' if q_cbd['passes_fips203_distribution_check'] else 'FAIL'}"
+    )
+    return 0
 
 
 def cmd_dp(args: argparse.Namespace) -> int:
@@ -724,15 +850,17 @@ def build_parser() -> argparse.ArgumentParser:
     inst.add_argument("--out", type=Path, default=None, help="Optional custom output path for plist/unit file.")
     inst.set_defaults(func=cmd_install_service)
 
-    # keygen (Option C Part 1: Everyday Cryptographic Keys)
-    kg = sub.add_parser("keygen", help="Generate everyday SSH Ed25519, WireGuard, AES-256, API keys, or passphrases.")
-    kg.add_argument("kind", choices=["ssh-ed25519", "wireguard", "aes256", "api-key", "passphrase"])
+    # keygen (Option C Part 1: Everyday & Post-Quantum Cryptographic Keys)
+    kg = sub.add_parser("keygen", help="Generate SSH Ed25519, WireGuard, RSA-2048/4096, ML-KEM-768, AES-256, API keys, or passphrases.")
+    kg.add_argument("kind", choices=["ssh-ed25519", "wireguard", "rsa", "ml-kem", "aes256", "api-key", "passphrase"])
     kg.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to local .qpool.json.")
     kg.add_argument("--server", type=str, default=None, help="Fetch RBG3 seed from running `qrng serve` URL instead of local pool.")
     kg.add_argument("--api-key", type=str, default=None, help="Optional Bearer token when using --server.")
     kg.add_argument("--no-os-mix", action="store_true", help="Disable OS entropy mixing.")
-    kg.add_argument("--out", type=Path, default=None, help="Output private key path (for ssh-ed25519; writes .pub + .keyreceipt.json).")
+    kg.add_argument("--out", type=Path, default=None, help="Output path (writes key + .pub + .keyreceipt.json).")
     kg.add_argument("--comment", type=str, default="qrng-fwht@quantum", help="SSH public key comment.")
+    kg.add_argument("--bits", type=int, choices=[1024, 2048, 3072, 4096], default=2048, help="RSA modulus size in bits (default: 2048).")
+    kg.add_argument("--param-set", type=int, choices=[512, 768, 1024], default=768, help="NIST FIPS 203 ML-KEM parameter set (default: 768).")
     kg.add_argument("--prefix", type=str, default="qrng_live_", help="Prefix for `api-key` tokens.")
     kg.add_argument("--bytes", type=int, default=32, help="Byte length for aes256 / api-key (default: 32).")
     kg.add_argument("--words", type=int, default=16, help="Entropy words for passphrase (16 = 128-bit + 1 checksum word).")
@@ -740,6 +868,18 @@ def build_parser() -> argparse.ArgumentParser:
     kg.add_argument("--save-receipt", type=Path, default=None, help="Optional path to save .keyreceipt.json.")
     kg.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
     kg.set_defaults(func=cmd_keygen)
+
+    # crypto-lab (Live RSA Batch-GCD Attack + Post-Quantum ML-KEM CBD_2 Bias Audit)
+    clab = sub.add_parser("crypto-lab", help="Run live RSA Batch-GCD factoring demo & NIST FIPS 203 ML-KEM CBD_2 bias audit.")
+    clab.add_argument("--pool", type=Path, default=DEFAULT_POOL_PATH, help="Path to local .qpool.json.")
+    clab.add_argument("--server", type=str, default=None, help="Fetch RBG3 seed from running `qrng serve` URL.")
+    clab.add_argument("--api-key", type=str, default=None, help="Optional Bearer token when using --server.")
+    clab.add_argument("--no-os-mix", action="store_true", help="Disable OS entropy mixing.")
+    clab.add_argument("--fleet-size", type=int, default=30, help="Number of RSA keys per fleet (default: 30).")
+    clab.add_argument("--prime-bits", type=int, default=128, help="Demo prime bit length for fast GCD lab (default: 128).")
+    clab.add_argument("--cbd-samples", type=int, default=8192, help="LWE CBD_2 coefficients to audit (default: 8192).")
+    clab.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    clab.set_defaults(func=cmd_crypto_lab)
 
     # dp (Option C Part 2: Quantum-Seeded Differential Privacy)
     dp = sub.add_parser("dp", help="Add quantum-seeded Laplace or Gaussian Differential Privacy noise.")

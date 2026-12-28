@@ -45,6 +45,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from .crypto_lab import generate_audited_rsa_keypair, generate_ml_kem_seed_bundle
 from .csprng import (
     QuantumAuditReceipt,
     QuantumCSPRNG,
@@ -668,6 +669,30 @@ class QEaaSEngine:
                 "checksum_word": pp.checksum_word,
                 "fingerprint": pp.fingerprint,
                 "receipt": pp.receipt,
+            }, resp
+        if kind == "rsa":
+            key_size = int(params.get("bits", 2048))
+            bundle = generate_audited_rsa_keypair(rng, key_size=key_size)
+            return {
+                "key_type": f"rsa-{bundle.key_size}",
+                "modulus_sha256": bundle.modulus_sha256,
+                "candidates_tested": bundle.candidates_tested,
+                "public_key_pem": bundle.public_key_pem,
+                "private_key_pem": bundle.private_key_pem,
+                "receipt": bundle.receipt,
+            }, resp
+        if kind == "ml-kem":
+            param_set = int(params.get("param_set", 768))
+            mlk = generate_ml_kem_seed_bundle(rng, param_set=param_set)
+            return {
+                "key_type": f"ml-kem-{mlk.param_set}-seed",
+                "seed_id": mlk.seed_id,
+                "d_hex": mlk.seed_d_hex,
+                "z_hex": mlk.seed_z_hex,
+                "eta1": mlk.eta1,
+                "k": mlk.k_module_rank,
+                "sample_error_poly_preview": mlk.sample_error_poly_preview,
+                "receipt": mlk.receipt,
             }, resp
         raise ValueError(f"Unsupported keygen kind: {kind!r}")
 
