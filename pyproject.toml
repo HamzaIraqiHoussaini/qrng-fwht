@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qrng-fwht"
+version = "0.1.0"
+description = "Quantum True RNG with FWHT weight-1/2/3 crosstalk audit and FFT Toeplitz extraction"
+requires-python = ">=3.11"
+dependencies = [
+    "qiskit",
+    "qiskit-aer",
+    "qiskit-ibm-runtime",
+    "numpy",
+    "scipy",
+    "matplotlib",
+]
+
+[project.scripts]
+qrng = "qrng_fwht.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qrng_fwht*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

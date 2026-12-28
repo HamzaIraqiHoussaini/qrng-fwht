@@ -1,0 +1,22 @@
+# Python & build artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Private quantum entropy pools & local receipts (never commit secret entropy!)
+*.qpool.json
+*.qreceipt.json
+.env
+.env.*
+
+# OS / editor noise
+.DS_Store
+.vscode/
+.idea/

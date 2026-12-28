@@ -1,0 +1,871 @@
+{
+  "backend": "ibm_kingston",
+  "job_id": "dcp785e3bgfs73e13220",
+  "qpu_usage_seconds": 16,
+  "physical_patch": [
+    3,
+    2,
+    4,
+    16,
+    1,
+    5,
+    23,
+    0
+  ],
+  "triple_1_logical_physical": [
+    [
+      0,
+      3,
+      6
+    ],
+    [
+      3,
+      16,
+      23
+    ]
+  ],
+  "triple_2_logical_physical": [
+    [
+      1,
+      4,
+      7
+    ],
+    [
+      2,
+      1,
+      0
+    ]
+  ],
+  "calibration_theta_per_block": 0.045,
+  "native_triple_1_kappa_3": 0.007850291294744238,
+  "native_triple_2_kappa_3": -0.010751048102974892,
+  "calibrated_triple_1_kappa_3": -0.15035919807269238,
+  "in_situ_w3_visibility": 0.8837058947302147,
+  "calibrated_95pct_upper_bound_rad_per_block": 0.006641149344689778,
+  "calibrated_95pct_upper_bound_mrad_per_cz_layer": 1.106858224114963,
+  "plain_audit": {
+    "num_shots": 16384,
+    "num_qubits": 8,
+    "audit_mode": "exact_fwht",
+    "alpha": 0.0001,
+    "confidence_delta": 1e-06,
+    "empirical_p_max": 0.0107421875,
+    "clopper_pearson_p_max_upper": 0.016122190833157708,
+    "h_inf_per_shot_lower": 5.9548083857742675,
+    "h2_per_shot_empirical": 7.5468921703704135,
+    "h2_per_shot_unbiased": 7.563365083962169,
+    "h2_per_shot_lower": 5.9548083857742675,
+    "certified_entropy_per_shot": 5.9548083857742675,
+    "certified_entropy_rate_per_bit": 0.7443510482217834,
+    "weight_bands": {
+      "1": {
+        "num_modes": 8,
+        "max_abs_coeff": 0.4013671875,
+        "max_z_score": 51.375,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 5,
+        "spectral_energy_raw": 0.3216615915298462,
+        "spectral_energy_unbiased": 0.3211929143395593,
+        "top_modes": [
+          {
+            "qubits": [
+              0
+            ],
+            "coeff": -0.4013671875,
+            "z_score": 51.375
+          },
+          {
+            "qubits": [
+              4
+            ],
+            "coeff": -0.3427734375,
+            "z_score": 43.875
+          },
+          {
+            "qubits": [
+              2
+            ],
+            "coeff": 0.1429443359375,
+            "z_score": 18.296875
+          },
+          {
+            "qubits": [
+              7
+            ],
+            "coeff": 0.120849609375,
+            "z_score": 15.46875
+          },
+          {
+            "qubits": [
+              5
+            ],
+            "coeff": -0.08203125,
+            "z_score": 10.5
+          }
+        ]
+      },
+      "2": {
+        "num_modes": 28,
+        "max_abs_coeff": 0.143798828125,
+        "max_z_score": 18.40625,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 4,
+        "spectral_energy_raw": 0.03223222494125366,
+        "spectral_energy_unbiased": 0.030904525293940364,
+        "top_modes": [
+          {
+            "qubits": [
+              0,
+              4
+            ],
+            "coeff": 0.143798828125,
+            "z_score": 18.40625
+          },
+          {
+            "qubits": [
+              0,
+              2
+            ],
+            "coeff": -0.0513916015625,
+            "z_score": 6.578125
+          },
+          {
+            "qubits": [
+              0,
+              7
+            ],
+            "coeff": -0.046142578125,
+            "z_score": 5.90625
+          },
+          {
+            "qubits": [
+              2,
+              4
+            ],
+            "coeff": -0.0457763671875,
+            "z_score": 5.859375
+          },
+          {
+            "qubits": [
+              4,
+              7
+            ],
+            "coeff": -0.038818359375,
+            "z_score": 4.96875
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_coeff": 0.0166015625,
+        "max_z_score": 2.125,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 0,
+        "spectral_energy_raw": 0.0034233927726745605,
+        "spectral_energy_unbiased": 0.001501443235747421,
+        "top_modes": [
+          {
+            "qubits": [
+              1,
+              4,
+              6
+            ],
+            "coeff": 0.0166015625,
+            "z_score": 2.125
+          },
+          {
+            "qubits": [
+              0,
+              3,
+              7
+            ],
+            "coeff": -0.0150146484375,
+            "z_score": 1.921875
+          },
+          {
+            "qubits": [
+              1,
+              2,
+              5
+            ],
+            "coeff": 0.014404296875,
+            "z_score": 1.84375
+          },
+          {
+            "qubits": [
+              1,
+              5,
+              6
+            ],
+            "coeff": -0.01416015625,
+            "z_score": 1.8125
+          },
+          {
+            "qubits": [
+              0,
+              2,
+              4
+            ],
+            "coeff": 0.0140380859375,
+            "z_score": 1.796875
+          }
+        ]
+      }
+    },
+    "connected_cumulants": {
+      "2": {
+        "num_modes": 28,
+        "max_abs_cumulant": 0.016522884368896484,
+        "max_z_score": 2.1225654962913465,
+        "bonferroni_threshold": 0.04019558515868306,
+        "num_significant": 0,
+        "top_modes": [
+          {
+            "qubits": [
+              5,
+              6
+            ],
+            "cumulant": -0.016522884368896484,
+            "z_score": 2.1225654962913465
+          },
+          {
+            "qubits": [
+              0,
+              5
+            ],
+            "cumulant": -0.014614105224609375,
+            "z_score": 2.049236667292017
+          },
+          {
+            "qubits": [
+              4,
+              6
+            ],
+            "cumulant": 0.010133624076843262,
+            "z_score": 1.3810676478334265
+          },
+          {
+            "qubits": [
+              1,
+              5
+            ],
+            "cumulant": 0.009403705596923828,
+            "z_score": 1.2081765123478594
+          },
+          {
+            "qubits": [
+              3,
+              4
+            ],
+            "cumulant": -0.0088423490524292,
+            "z_score": 1.204891399443974
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_cumulant": 0.017437464237445965,
+        "max_z_score": 2.3773259854082003,
+        "bonferroni_threshold": 0.04123466695862098,
+        "num_significant": 0,
+        "top_modes": [
+          {
+            "qubits": [
+              1,
+              4,
+              6
+            ],
+            "cumulant": 0.017437464237445965,
+            "z_score": 2.3773259854082003
+          },
+          {
+            "qubits": [
+              0,
+              5,
+              6
+            ],
+            "cumulant": -0.015087836422026157,
+            "z_score": 2.116147678968795
+          },
+          {
+            "qubits": [
+              1,
+              5,
+              6
+            ],
+            "cumulant": -0.014240766991861165,
+            "z_score": 1.830053820864764
+          },
+          {
+            "qubits": [
+              1,
+              3,
+              5
+            ],
+            "cumulant": 0.013886322383768857,
+            "z_score": 1.7842175732687047
+          },
+          {
+            "qubits": [
+              3,
+              6,
+              7
+            ],
+            "cumulant": -0.013419661663647275,
+            "z_score": 1.7309104464498088
+          }
+        ]
+      }
+    }
+  },
+  "filtered_audit": {
+    "num_shots": 16384,
+    "num_qubits": 8,
+    "audit_mode": "exact_fwht",
+    "alpha": 0.0001,
+    "confidence_delta": 1e-06,
+    "empirical_p_max": 0.00567626953125,
+    "clopper_pearson_p_max_upper": 0.009814234747432461,
+    "h_inf_per_shot_lower": 6.6709085049100825,
+    "h2_per_shot_empirical": 7.967954273069192,
+    "h2_per_shot_unbiased": 7.990083324827312,
+    "h2_per_shot_lower": 6.6709085049100825,
+    "certified_entropy_per_shot": 6.6709085049100825,
+    "certified_entropy_rate_per_bit": 0.8338635631137603,
+    "weight_bands": {
+      "1": {
+        "num_modes": 8,
+        "max_abs_coeff": 0.0606689453125,
+        "max_z_score": 7.765625,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 1,
+        "spectral_energy_raw": 0.005974873900413513,
+        "spectral_energy_unbiased": 0.005560126517388452,
+        "top_modes": [
+          {
+            "qubits": [
+              7
+            ],
+            "coeff": 0.0606689453125,
+            "z_score": 7.765625
+          },
+          {
+            "qubits": [
+              6
+            ],
+            "coeff": -0.029052734375,
+            "z_score": 3.71875
+          },
+          {
+            "qubits": [
+              1
+            ],
+            "coeff": 0.0234375,
+            "z_score": 3.0
+          },
+          {
+            "qubits": [
+              5
+            ],
+            "coeff": 0.0174560546875,
+            "z_score": 2.234375
+          },
+          {
+            "qubits": [
+              2
+            ],
+            "coeff": -0.0166015625,
+            "z_score": 2.125
+          }
+        ]
+      },
+      "2": {
+        "num_modes": 28,
+        "max_abs_coeff": 0.0152587890625,
+        "max_z_score": 1.953125,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 0,
+        "spectral_energy_raw": 0.0013034194707870483,
+        "spectral_energy_unbiased": 0.0005317803945019228,
+        "top_modes": [
+          {
+            "qubits": [
+              0,
+              2
+            ],
+            "coeff": -0.0152587890625,
+            "z_score": 1.953125
+          },
+          {
+            "qubits": [
+              5,
+              7
+            ],
+            "coeff": -0.0126953125,
+            "z_score": 1.625
+          },
+          {
+            "qubits": [
+              0,
+              7
+            ],
+            "coeff": -0.01123046875,
+            "z_score": 1.4375
+          },
+          {
+            "qubits": [
+              3,
+              5
+            ],
+            "coeff": 0.0108642578125,
+            "z_score": 1.390625
+          },
+          {
+            "qubits": [
+              2,
+              7
+            ],
+            "coeff": -0.0103759765625,
+            "z_score": 1.328125
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_coeff": 0.01806640625,
+        "max_z_score": 2.3125,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 0,
+        "spectral_energy_raw": 0.0033013075590133667,
+        "spectral_energy_unbiased": 0.001457660951901361,
+        "top_modes": [
+          {
+            "qubits": [
+              1,
+              3,
+              6
+            ],
+            "coeff": 0.01806640625,
+            "z_score": 2.3125
+          },
+          {
+            "qubits": [
+              1,
+              2,
+              3
+            ],
+            "coeff": 0.01708984375,
+            "z_score": 2.1875
+          },
+          {
+            "qubits": [
+              1,
+              4,
+              6
+            ],
+            "coeff": 0.014892578125,
+            "z_score": 1.90625
+          },
+          {
+            "qubits": [
+              0,
+              3,
+              4
+            ],
+            "coeff": 0.0142822265625,
+            "z_score": 1.828125
+          },
+          {
+            "qubits": [
+              0,
+              2,
+              7
+            ],
+            "coeff": -0.013427734375,
+            "z_score": 1.71875
+          }
+        ]
+      }
+    },
+    "connected_cumulants": {
+      "2": {
+        "num_modes": 28,
+        "max_abs_cumulant": 0.014985203742980957,
+        "max_z_score": 1.9186310026762956,
+        "bonferroni_threshold": 0.04019558515868306,
+        "num_significant": 0,
+        "top_modes": [
+          {
+            "qubits": [
+              0,
+              2
+            ],
+            "cumulant": -0.014985203742980957,
+            "z_score": 1.9186310026762956
+          },
+          {
+            "qubits": [
+              5,
+              7
+            ],
+            "cumulant": -0.013754352927207947,
+            "z_score": 1.7640749958545852
+          },
+          {
+            "qubits": [
+              0,
+              7
+            ],
+            "cumulant": -0.012230262160301208,
+            "z_score": 1.5685755762168945
+          },
+          {
+            "qubits": [
+              3,
+              5
+            ],
+            "cumulant": 0.010889828205108643,
+            "z_score": 1.3941119245322244
+          },
+          {
+            "qubits": [
+              0,
+              6
+            ],
+            "cumulant": 0.010610610246658325,
+            "z_score": 1.35891619453488
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_cumulant": 0.0179841797798872,
+        "max_z_score": 2.303582386870762,
+        "bonferroni_threshold": 0.04123466695862098,
+        "num_significant": 0,
+        "top_modes": [
+          {
+            "qubits": [
+              1,
+              3,
+              6
+            ],
+            "cumulant": 0.0179841797798872,
+            "z_score": 2.303582386870762
+          },
+          {
+            "qubits": [
+              1,
+              2,
+              3
+            ],
+            "cumulant": 0.017093487083911896,
+            "z_score": 2.1888715457070793
+          },
+          {
+            "qubits": [
+              1,
+              4,
+              6
+            ],
+            "cumulant": 0.014821242541074753,
+            "z_score": 1.8984860478058587
+          },
+          {
+            "qubits": [
+              0,
+              3,
+              4
+            ],
+            "cumulant": 0.014203371829353273,
+            "z_score": 1.8183229456536383
+          },
+          {
+            "qubits": [
+              0,
+              2,
+              7
+            ],
+            "cumulant": -0.012550648505566642,
+            "z_score": 1.6098881569641157
+          }
+        ]
+      }
+    }
+  },
+  "calibrated_audit": {
+    "num_shots": 16384,
+    "num_qubits": 8,
+    "audit_mode": "exact_fwht",
+    "alpha": 0.0001,
+    "confidence_delta": 1e-06,
+    "empirical_p_max": 0.00628662109375,
+    "clopper_pearson_p_max_upper": 0.01059805777269521,
+    "h_inf_per_shot_lower": 6.5600562927635995,
+    "h2_per_shot_empirical": 7.933106709315932,
+    "h2_per_shot_unbiased": 7.954701542719943,
+    "h2_per_shot_lower": 6.5600562927635995,
+    "certified_entropy_per_shot": 6.5600562927635995,
+    "certified_entropy_rate_per_bit": 0.8200070365954499,
+    "weight_bands": {
+      "1": {
+        "num_modes": 8,
+        "max_abs_coeff": 0.0693359375,
+        "max_z_score": 8.875,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 2,
+        "spectral_energy_raw": 0.01136048138141632,
+        "spectral_energy_unbiased": 0.010995701527498016,
+        "top_modes": [
+          {
+            "qubits": [
+              5
+            ],
+            "coeff": 0.0693359375,
+            "z_score": 8.875
+          },
+          {
+            "qubits": [
+              7
+            ],
+            "coeff": 0.06884765625,
+            "z_score": 8.8125
+          },
+          {
+            "qubits": [
+              1
+            ],
+            "coeff": 0.036865234375,
+            "z_score": 4.71875
+          },
+          {
+            "qubits": [
+              2
+            ],
+            "coeff": -0.016357421875,
+            "z_score": 2.09375
+          },
+          {
+            "qubits": [
+              6
+            ],
+            "coeff": -0.01123046875,
+            "z_score": 1.4375
+          }
+        ]
+      },
+      "2": {
+        "num_modes": 28,
+        "max_abs_coeff": 0.02294921875,
+        "max_z_score": 2.9375,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 0,
+        "spectral_energy_raw": 0.0018952339887619019,
+        "spectral_energy_unbiased": 0.0009720620746352926,
+        "top_modes": [
+          {
+            "qubits": [
+              4,
+              6
+            ],
+            "coeff": -0.02294921875,
+            "z_score": 2.9375
+          },
+          {
+            "qubits": [
+              0,
+              4
+            ],
+            "coeff": -0.0155029296875,
+            "z_score": 1.984375
+          },
+          {
+            "qubits": [
+              1,
+              7
+            ],
+            "coeff": 0.012939453125,
+            "z_score": 1.65625
+          },
+          {
+            "qubits": [
+              1,
+              3
+            ],
+            "coeff": 0.010498046875,
+            "z_score": 1.34375
+          },
+          {
+            "qubits": [
+              1,
+              4
+            ],
+            "coeff": -0.01025390625,
+            "z_score": 1.3125
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_coeff": 0.1502685546875,
+        "max_z_score": 19.234375,
+        "bonferroni_threshold": 0.04342056647465913,
+        "num_significant": 1,
+        "spectral_energy_raw": 0.02569921314716339,
+        "spectral_energy_unbiased": 0.024026668268937314,
+        "top_modes": [
+          {
+            "qubits": [
+              0,
+              3,
+              6
+            ],
+            "coeff": -0.1502685546875,
+            "z_score": 19.234375
+          },
+          {
+            "qubits": [
+              0,
+              1,
+              6
+            ],
+            "coeff": -0.0228271484375,
+            "z_score": 2.921875
+          },
+          {
+            "qubits": [
+              0,
+              1,
+              2
+            ],
+            "coeff": -0.0181884765625,
+            "z_score": 2.328125
+          },
+          {
+            "qubits": [
+              0,
+              2,
+              7
+            ],
+            "coeff": 0.0167236328125,
+            "z_score": 2.140625
+          },
+          {
+            "qubits": [
+              1,
+              3,
+              5
+            ],
+            "coeff": 0.01416015625,
+            "z_score": 1.8125
+          }
+        ]
+      }
+    },
+    "connected_cumulants": {
+      "2": {
+        "num_modes": 28,
+        "max_abs_cumulant": 0.022998571395874023,
+        "max_z_score": 2.944031225951852,
+        "bonferroni_threshold": 0.04019558515868306,
+        "num_significant": 0,
+        "top_modes": [
+          {
+            "qubits": [
+              4,
+              6
+            ],
+            "cumulant": -0.022998571395874023,
+            "z_score": 2.944031225951852
+          },
+          {
+            "qubits": [
+              0,
+              4
+            ],
+            "cumulant": -0.015479862689971924,
+            "z_score": 1.981468854261965
+          },
+          {
+            "qubits": [
+              1,
+              7
+            ],
+            "cumulant": 0.010401368141174316,
+            "z_score": 1.3354495196165719
+          },
+          {
+            "qubits": [
+              1,
+              3
+            ],
+            "cumulant": 0.01036304235458374,
+            "z_score": 1.3273806081397896
+          },
+          {
+            "qubits": [
+              1,
+              4
+            ],
+            "cumulant": -0.010091900825500488,
+            "z_score": 1.2926544658160963
+          }
+        ]
+      },
+      "3": {
+        "num_modes": 56,
+        "max_abs_cumulant": 0.15035919807269238,
+        "max_z_score": 19.247585375157353,
+        "bonferroni_threshold": 0.04123466695862098,
+        "num_significant": 1,
+        "top_modes": [
+          {
+            "qubits": [
+              0,
+              3,
+              6
+            ],
+            "cumulant": -0.15035919807269238,
+            "z_score": 19.247585375157353
+          },
+          {
+            "qubits": [
+              0,
+              1,
+              6
+            ],
+            "cumulant": -0.022758121456718072,
+            "z_score": 2.9152450477151066
+          },
+          {
+            "qubits": [
+              0,
+              1,
+              2
+            ],
+            "cumulant": -0.018316162153496407,
+            "z_score": 2.346409751378563
+          },
+          {
+            "qubits": [
+              0,
+              2,
+              7
+            ],
+            "cumulant": 0.01626870929612778,
+            "z_score": 2.087655746717111
+          },
+          {
+            "qubits": [
+              1,
+              4,
+              7
+            ],
+            "cumulant": 0.013853236683644354,
+            "z_score": 1.7786580249631232
+          }
+        ]
+      }
+    }
+  }
+}
