@@ -25,6 +25,7 @@ import datetime as _dt
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import threading
@@ -593,6 +594,8 @@ class QEaaSEngine:
         if count < 1 or count > 1024:
             raise ValueError("count must be between 1 and 1024")
         span = maximum - minimum + 1
+        if span.bit_length() > 256 or max(abs(minimum), abs(maximum)).bit_length() > 256:
+            raise ValueError("integer bounds and span must fit within 256 bits")
         with self._lock:
             if prediction_resistance:
                 self._reseed_locked(reason="prediction_resistance")
@@ -628,7 +631,7 @@ class QEaaSEngine:
         pr = bool(params.get("prediction_resistance", False))
         rng, resp = self._make_ephemeral_rng(prediction_resistance=pr)
         if kind == "ssh-ed25519":
-            comment = str(params.get("comment", "qrng-fwht@quantum"))
+            comment = str(params.get("comment", "qrng-fwht@quantum"))[:128]
             b = generate_ssh_ed25519_keypair(rng, comment=comment)
             return {
                 "key_type": "ssh-ed25519",
@@ -647,7 +650,9 @@ class QEaaSEngine:
             }, resp
         if kind in ("aes256", "api-key"):
             nbytes = int(params.get("bytes", 32))
-            prefix = str(params.get("prefix", "qrng_live_")) if kind == "api-key" else ""
+            if nbytes < 16 or nbytes > 1024:
+                raise ValueError("bytes must be between 16 and 1024")
+            prefix = (str(params.get("prefix", "qrng_live_")) if kind == "api-key" else "")[:64]
             sym = generate_symmetric_key(rng, num_bytes=nbytes, prefix=prefix)
             return {
                 "key_type": kind,
@@ -660,7 +665,9 @@ class QEaaSEngine:
             }, resp
         if kind == "passphrase":
             words = int(params.get("words", 16))
-            sep = str(params.get("sep", " "))
+            if words < 8 or words > 64:
+                raise ValueError("words must be between 8 and 64")
+            sep = str(params.get("sep", " "))[:4]
             pp = generate_recovery_passphrase(rng, num_entropy_words=words, separator=sep)
             return {
                 "key_type": "recovery-passphrase",
@@ -703,6 +710,8 @@ class QEaaSEngine:
         sensitivity = float(params.get("sensitivity", 1.0))
         epsilon = float(params.get("epsilon", 1.0))
         delta = float(params.get("delta", 1e-5))
+        if not all(math.isfinite(x) for x in (value, sensitivity, epsilon, delta)):
+            raise ValueError("value, sensitivity, epsilon, and delta must be finite numbers")
         count = int(params.get("count", 1))
         if count < 1 or count > 256:
             raise ValueError("count must be between 1 and 256")
@@ -821,12 +830,23 @@ def create_qeaas_http_server(
             if getattr(self.server, "verbose_logging", False):
                 super().log_message(format, *args)
 
+        def _send_security_headers(self, *, is_html: bool = False) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if is_html:
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+                )
+
         def _send_html(self, status: int, html: str) -> None:
             body = html.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers(is_html=True)
             self.end_headers()
             self.wfile.write(body)
 
@@ -842,6 +862,7 @@ def create_qeaas_http_server(
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self._send_security_headers(is_html=False)
             if cors_origin:
                 self.send_header("Access-Control-Allow-Origin", cors_origin)
                 self.send_header("Vary", "Origin")
@@ -862,6 +883,7 @@ def create_qeaas_http_server(
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self._send_security_headers(is_html=False)
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)

@@ -905,9 +905,30 @@ def test_security_cors_default_closed_and_refilled_pool_receipt_verification(tmp
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health") as resp:
             assert resp.headers.get("Access-Control-Allow-Origin") is None
+            assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+            assert resp.headers.get("X-Frame-Options") == "DENY"
+            assert resp.headers.get("Referrer-Policy") == "no-referrer"
+
+        # Anti-DoS / validation guards
+        with pytest.raises(ValueError, match="256 bits"):
+            engine.generate_ints(0, 1 << 300, count=1)
+        with pytest.raises(ValueError, match="finite"):
+            engine.dp_api("laplace", {"value": float("nan"), "sensitivity": 1.0, "epsilon": 1.0})
+        with pytest.raises(ValueError, match="between 16 and 1024"):
+            engine.keygen_api("aes256", {"bytes": 999_999})
+        with pytest.raises(ValueError, match="between 8 and 64"):
+            engine.keygen_api("passphrase", {"words": 500})
     finally:
         srv.shutdown()
         srv.server_close()
+
+    # Cross-thread / file-locked atomic pool pops must NEVER return identical quantum slices
+    from concurrent.futures import ThreadPoolExecutor
+    from qrng_fwht.csprng import consume_pool_bytes_atomic
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        slices = list(ex.map(lambda _: consume_pool_bytes_atomic(pool_path, 32)[0], range(12)))
+    assert len(set(slices)) == 12
 
 
 

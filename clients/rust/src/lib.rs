@@ -151,6 +151,19 @@ impl QrngClient {
         hex_key: &str,
         expected_bytes: usize,
     ) -> Result<(Vec<u8>, Option<String>), QrngError> {
+        if expected_bytes == 0 || expected_bytes > (1 << 20) {
+            return Err(QrngError::Parse("requested byte count out of bounds".into()));
+        }
+        if self.host.contains('\r')
+            || self.host.contains('\n')
+            || self
+                .api_key
+                .as_deref()
+                .is_some_and(|t| t.contains('\r') || t.contains('\n'))
+        {
+            return Err(QrngError::Parse("invalid CRLF characters in host or api_key".into()));
+        }
+
         let addr = format!("{}:{}", self.host, self.port);
         let mut stream = TcpStream::connect(&addr)?;
         stream.set_read_timeout(Some(self.timeout))?;
@@ -165,8 +178,14 @@ impl QrngClient {
         req.push_str("\r\n");
         stream.write_all(req.as_bytes())?;
 
+        // Cap response size to prevent unbounded memory allocation from a malicious peer.
+        let max_resp = (expected_bytes * 2 + 65_536) as u64;
         let mut raw_resp = Vec::with_capacity(expected_bytes * 2 + 1024);
-        stream.read_to_end(&mut raw_resp)?;
+        stream.take(max_resp + 1).read_to_end(&mut raw_resp)?;
+        if (raw_resp.len() as u64) > max_resp {
+            raw_resp.zeroize();
+            return Err(QrngError::Parse("HTTP response exceeded safety cap".into()));
+        }
 
         let resp_str = String::from_utf8(raw_resp)
             .map_err(|_| QrngError::Parse("response was not valid UTF-8".into()))?;
@@ -319,5 +338,18 @@ mod tests {
         assert!(matches!(err, QrngError::PoolExhausted));
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_crlf_injection_in_api_key_or_host() {
+        let mut rng = QrngClient::with_options(
+            "127.0.0.1",
+            8742,
+            Some("bad\r\nX-Injected: yes".to_string()),
+            64,
+        );
+        let mut out = [0u8; 16];
+        let err = rng.fill_bytes_checked(&mut out).unwrap_err();
+        assert!(matches!(err, QrngError::Parse(_)));
     }
 }

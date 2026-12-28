@@ -98,10 +98,24 @@ const char *qrng_strerror(qrng_status_t status);
 
 void qrng_secure_zero(void *ptr, size_t len) {
     if (!ptr || len == 0) return;
+#if defined(__APPLE__) && defined(__STDC_LIB_EXT1__)
+    (void)memset_s(ptr, len, 0, len);
+#elif defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))
+    explicit_bzero(ptr, len);
+#else
     volatile uint8_t *p = (volatile uint8_t *)ptr;
     while (len--) {
         *p++ = 0;
     }
+#endif
+}
+
+static int qrng__has_crlf(const char *s) {
+    if (!s) return 0;
+    for (; *s != '\0'; ++s) {
+        if (*s == '\r' || *s == '\n') return 1;
+    }
+    return 0;
 }
 
 const char *qrng_strerror(qrng_status_t status) {
@@ -170,9 +184,10 @@ static qrng_status_t qrng__http_get_hex_field(
     char *receipt_out,
     size_t receipt_out_cap
 ) {
-    if (!client || !out || nbytes == 0) return QRNG_ERR_ARGS;
+    if (!client || !out || nbytes == 0 || nbytes > (1u << 20)) return QRNG_ERR_ARGS;
 
     const char *host = (client->host && client->host[0]) ? client->host : "127.0.0.1";
+    if (qrng__has_crlf(host) || qrng__has_crlf(client->api_key)) return QRNG_ERR_ARGS;
     uint16_t port = client->port ? client->port : 8742;
     int timeout = client->timeout_sec > 0 ? client->timeout_sec : 10;
 
@@ -246,6 +261,7 @@ static qrng_status_t qrng__http_get_hex_field(
         sent += (size_t)w;
     }
 
+    size_t max_resp = nbytes * 2 + 65536;
     size_t cap = nbytes * 2 + 4096;
     char *buf = (char *)malloc(cap);
     if (!buf) {
@@ -254,8 +270,15 @@ static qrng_status_t qrng__http_get_hex_field(
     }
     size_t total = 0;
     for (;;) {
+        if (total >= max_resp) {
+            qrng_secure_zero(buf, total);
+            free(buf);
+            close(fd);
+            return QRNG_ERR_PARSE;
+        }
         if (total + 1024 >= cap) {
             size_t new_cap = cap * 2;
+            if (new_cap > max_resp + 1) new_cap = max_resp + 1;
             char *grown = (char *)realloc(buf, new_cap);
             if (!grown) {
                 qrng_secure_zero(buf, total);

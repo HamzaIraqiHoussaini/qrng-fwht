@@ -184,31 +184,27 @@ def audit_and_extract_wide_shots(
         block_reports.append(rep)
         block_rates.append(rep.certified_entropy_per_shot / float(len(blk)))
 
-    # 2. Cross-block pairwise Z_i Z_j correlation check across ALL pairs of qubits on the chip
+    # 2. Vectorized chip-wide cross-block pairwise Z_i Z_j correlation check (BLAS + NumPy)
     signed = 1.0 - 2.0 * audit_mat.astype(np.float64)  # shape (n_audit, num_qubits)
-    means = signed.mean(axis=0, keepdims=True)
-    centered = signed - means
+    centered = signed - signed.mean(axis=0, keepdims=True)
     cov = (centered.T @ centered) / float(n_audit)
 
-    block_of = {}
+    block_arr = np.empty(num_qubits, dtype=np.int32)
     for b_idx, blk in enumerate(blocks):
-        for q in blk:
-            block_of[q] = b_idx
+        block_arr[blk] = b_idx
 
-    cross_max = 0.0
-    cross_flagged = 0
-    num_cross_pairs = max(1, sum(1 for i in range(num_qubits) for j in range(i + 1, num_qubits) if block_of[i] != block_of[j]))
+    upper_mask = np.triu(np.ones((num_qubits, num_qubits), dtype=bool), k=1)
+    cross_mask = upper_mask & (block_arr[:, None] != block_arr[None, :])
+    cross_vals = np.abs(cov[cross_mask])
+    num_cross_pairs = max(1, int(cross_vals.size))
     z_thresh = math.sqrt(2.0 * math.log(2.0 * num_cross_pairs / 1e-4) / n_audit)
 
-    for i in range(num_qubits):
-        for j in range(i + 1, num_qubits):
-            if block_of[i] == block_of[j]:
-                continue
-            c = abs(float(cov[i, j]))
-            if c > cross_max:
-                cross_max = c
-            if c > z_thresh:
-                cross_flagged += 1
+    if cross_vals.size > 0:
+        cross_max = float(cross_vals.max())
+        cross_flagged = int(np.count_nonzero(cross_vals > z_thresh))
+    else:
+        cross_max = 0.0
+        cross_flagged = 0
 
     # Conservative mutual-information upper bound penalty for any excess cross-block correlation
     excess_corr = max(0.0, cross_max - z_thresh)

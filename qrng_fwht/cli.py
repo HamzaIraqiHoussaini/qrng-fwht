@@ -524,11 +524,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
         mix_os_entropy=not args.no_os_mix,
         refill_config=refill_cfg,
     )
+    api_key = args.api_key or os.environ.get("QRNG_API_KEY") or None
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not api_key:
+        print(
+            "WARNING: Binding QEaaS daemon to non-loopback interface "
+            f"{args.host!r} WITHOUT --api-key / QRNG_API_KEY! "
+            "Set --api-key before exposing on any shared network.",
+            file=sys.stderr,
+        )
+
     server = create_qeaas_http_server(
         engine,
         host=args.host,
         port=args.port,
-        api_key=args.api_key,
+        api_key=api_key,
         cors_origin=args.cors_origin,
     )
     server.verbose_logging = not args.quiet  # type: ignore[attr-defined]
