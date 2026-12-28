@@ -7,7 +7,8 @@ name = "qrng-fwht"
 version = "0.2.0"
 description = "Audited Quantum True RNG (FWHT Crosstalk Audit, NIST SP 800-90A/B/C RBG3 QEaaS, RSA/ML-KEM/SSH/WireGuard & Differential Privacy)"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     { name = "Hamza Iraqi Houssaini" },
@@ -30,7 +31,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
