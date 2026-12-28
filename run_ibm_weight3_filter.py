@@ -23,12 +23,10 @@ import math
 from pathlib import Path
 from typing import Sequence
 
-import matplotlib.pyplot as plt
 import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Statevector
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
-from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
 
 from qrng_fwht import QuantumShotBatch, audit_shots_fwht
 from qrng_fwht.quantum_source import _apply_zz_rotation, _apply_zzz_rotation, _bitstrings_to_matrix
@@ -139,6 +137,8 @@ def save_filter_figure(
     out_path: Path,
 ) -> None:
     """Plot a 4-panel comparison of unfiltered vs Walsh-Hadamard W3-filtered hardware spectra."""
+    import matplotlib.pyplot as plt
+
     fig, axes = plt.subplots(2, 2, figsize=(14.0, 9.2), dpi=150)
     fig.patch.set_facecolor("#ffffff")
 
@@ -270,6 +270,8 @@ def main() -> None:
     t1_mask = (1 << TRIPLE_1[0]) | (1 << TRIPLE_1[1]) | (1 << TRIPLE_1[2])
     expected_cal_k3 = -math.sin(4.0 * args.cal_theta_per_block)
     assert abs(cal_c[t1_mask] - expected_cal_k3) < 1e-12, f"Expected {expected_cal_k3}, got {cal_c[t1_mask]}"
+
+    from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
 
     service = QiskitRuntimeService()
     backend = service.backend(args.backend)

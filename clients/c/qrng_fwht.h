@@ -17,6 +17,14 @@
 #ifndef QRNG_FWHT_H
 #define QRNG_FWHT_H
 
+#if !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+#if !defined(_POSIX_C_SOURCE) || (_POSIX_C_SOURCE < 200809L)
+#undef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -100,7 +108,7 @@ void qrng_secure_zero(void *ptr, size_t len) {
     if (!ptr || len == 0) return;
 #if defined(__APPLE__) && defined(__STDC_LIB_EXT1__)
     (void)memset_s(ptr, len, 0, len);
-#elif defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))
+#elif defined(__GLIBC__) && defined(_DEFAULT_SOURCE) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))
     explicit_bzero(ptr, len);
 #else
     volatile uint8_t *p = (volatile uint8_t *)ptr;
