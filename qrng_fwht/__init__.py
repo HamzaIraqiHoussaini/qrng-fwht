@@ -19,6 +19,13 @@ from .quantum_source import (
     sample_aer,
     sample_ibm_hardware,
 )
+from .spectroscopy import (
+    TJunctionTile,
+    analyze_chip_wide_spectroscopy,
+    build_parallel_w3_spectroscopy_circuits,
+    discover_disjoint_t_junction_tiles,
+    snapshot_backend_calibration,
+)
 from .toeplitz_fft import ExtractionResult, ToeplitzFFTExtractor
 
 __all__ = [
@@ -32,15 +39,20 @@ __all__ = [
     "QuantumRandom",
     "QuantumShotBatch",
     "ReceiptVerificationResult",
+    "TJunctionTile",
     "ToeplitzFFTExtractor",
+    "analyze_chip_wide_spectroscopy",
     "audit_shots_fwht",
     "build_crosstalk_noise_model",
+    "build_parallel_w3_spectroscopy_circuits",
     "build_rcs_circuit",
     "build_y_basis_qrng_circuit",
     "compute_porter_thomas_xeb",
     "consume_pool_bytes_atomic",
+    "discover_disjoint_t_junction_tiles",
     "fwht",
     "sample_aer",
     "sample_ibm_hardware",
     "save_verified_pool",
+    "snapshot_backend_calibration",
 ]

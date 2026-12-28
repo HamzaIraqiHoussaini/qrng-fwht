@@ -360,3 +360,41 @@ def test_cli_end_to_end_harvest_verify_status_gen(tmp_path, capsys) -> None:
     assert cli_main(["gen", "uuid", "--pool", str(pool_path)]) == 0
     assert cli_main(["gen", "int", "--pool", str(pool_path), "--min", "1", "--max", "1000", "--count", "3"]) == 0
     assert cli_main(["gen", "shuffle", "--pool", str(pool_path), "--items", "alpha,beta,gamma,delta"]) == 0
+
+
+def test_parallel_chip_wide_w3_spectroscopy_circuits_exact() -> None:
+    """Parallel 5-qubit T-junction Walsh-W3 circuits cancel Z & ZZ and amplify ZZZ 4x on all tiles."""
+    from qiskit.quantum_info import DensityMatrix, partial_trace
+    from qrng_fwht.spectroscopy import build_parallel_w3_spectroscopy_circuits
+
+    # Test 2 disjoint 5-qubit tiles (10 qubits total) with huge injected Z and ZZ noise.
+    circs = build_parallel_w3_spectroscopy_circuits(
+        num_tiles=2,
+        cz_echo_repeats=1,
+        spectator_cz_per_block=4,
+        cal_theta_per_block=0.05,
+        injected_z_per_block=0.22,
+        injected_zz_per_block=0.18,
+        measure=False,
+    )
+
+    for key in ("walsh_w3_quiet", "walsh_w3_active_spectator"):
+        rho = DensityMatrix.from_instruction(circs[key])
+        for t in range(2):
+            keep = [5 * t + 0, 5 * t + 1, 5 * t + 2]
+            trace_out = [q for q in range(10) if q not in keep]
+            probs = np.real(np.diag(partial_trace(rho, trace_out).data))
+            coeffs = fwht(probs)
+            # Every non-trivial Walsh coefficient must be identically 0!
+            assert np.allclose(coeffs[1:], 0.0, atol=1e-12)
+
+    # Calibrated circuit must cancel Z & ZZ to 0 and amplify ZZZ by exact 4x on BOTH tiles!
+    rho_cal = DensityMatrix.from_instruction(circs["walsh_w3_cal_all_tiles"])
+    expected_k3 = -math.sin(4.0 * 0.05)
+    for t in range(2):
+        keep = [5 * t + 0, 5 * t + 1, 5 * t + 2]
+        trace_out = [q for q in range(10) if q not in keep]
+        probs = np.real(np.diag(partial_trace(rho_cal, trace_out).data))
+        coeffs = fwht(probs)
+        assert np.allclose(coeffs[1:7], 0.0, atol=1e-12)
+        assert math.isclose(float(coeffs[7]), expected_k3, abs_tol=1e-12)

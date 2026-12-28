@@ -44,11 +44,23 @@ IBM Quantum QPU (Y-basis / Walsh-W3 Filter / Porter-Thomas RCS)
 
 ---
 
-## Real Hardware Results on `ibm_kingston` (156-Qubit Heron r2)
+## Real Hardware Results on IBM 156-Qubit Heron r2 Processors (`ibm_kingston` & `ibm_fez`)
 
-All hardware experiments ran on a connected 8-qubit degree-3 heavy-hex T-junction (`physical_qubits = [3, 2, 4, 16, 1, 5, 23, 0]`, hub = `q3`, **zero SWAP overhead**).
+### 1. Chip-Wide Parallel Walsh-Hadamard Weight-3 Spectroscopy & Active Spectator Stress (80 Qubits, Two QPUs)
 
-### 1. Walsh-Hadamard Weight-3 Filter & In-Situ Milliradian Calibration (`job_id=dcp785e3bgfs73e13220`)
+We tiled both **`ibm_kingston`** and **`ibm_fez`** with **8 disjoint 5-qubit heavy-hex T-junction probes** (`40` parallel qubits per chip = **`80` physical qubits total**, **zero SWAPs**). Each tile pairs a target triple `(a, b, c)` wrapped in the 4-frame Walsh-Hadamard W3 filter with an adjacent spectator coupler `(s1, s2)` toggled between quiet `|00⟩` and `256` simultaneous active `CZ` stress gates across the chip, plus per-tile in-situ `0.045 rad/block` $ZZZ$ calibration:
+
+| IBM Heron r2 QPU | Job ID (QPU time) | Parallel Tiles (Qubits) | Median W1 Energy Suppression | Mean In-Situ W3 Visibility | Quiet $\max\|\kappa_3\|$ (sig) | Active 256-CZ $\max\|\kappa_3\|$ (sig) | Spectator $\max\|\Delta\kappa_3\|$ (sig) | Median 95% $\|\theta_{ZZZ}\|$ Bound (Quiet / Active) |
+| --- | --- | --- | ---: | ---: | --- | --- | --- | --- |
+| **`ibm_kingston`** | `dcp9mm4s3rfc73biv6pg` (20s) | 8 tiles (40q) | **`296.9×`** (`0.432` $\to$ `0.036`) | **`76.6%`** (`64.7%–96.0%`) | `0.0221` ($2.83\sigma$, **0/8**) | `0.0092` ($1.18\sigma$, **0/8**) | `0.0131` ($1.19\sigma$, **0/8**) | **`≤ 1.52`** / **`≤ 1.82` mrad/CZ** |
+| **`ibm_fez`** | `dcp9mtm3bgfs73e16iug` (20s) | 8 tiles (40q) | **`102.7×`** (`0.359` $\to$ `0.039`) | **`73.3%`** (`61.0%–86.7%`) | `0.0130` ($1.66\sigma$, **0/8**) | `0.0090` ($1.16\sigma$, **0/8**) | `0.0207` ($1.88\sigma$, **0/8**) | **`≤ 1.76`** / **`≤ 1.93` mrad/CZ** |
+
+- Across **16 spatially distributed degree-3 heavy-hex junctions on two independent Heron r2 chips**, tunable couplers suppress both static and active-spectator-driven coherent weight-3 $ZZZ$ crosstalk below **~1.5–1.9 mrad per parallel CZ layer** (0/16 detections above Bonferroni $\alpha = 0.01$ with 73–77% verified local detector visibility), while unfiltered echo sequences exhibit large (`0.36–0.43`) dynamic $Z$ Stark shifts that the Walsh W3 filter suppresses by **103×–297×**.
+- Full reproducible datasets (including per-qubit $T_1, T_2$, readout/CZ calibration snapshots, and OpenQASM 3 circuits) are archived in [`experiments/chip_wide_w3/`](experiments/chip_wide_w3/).
+
+![Chip-Wide Parallel Walsh-Hadamard Weight-3 Spectroscopy across ibm_kingston and ibm_fez](experiments/chip_wide_w3/chip_wide_w3_comparison.png)
+
+### 2. Single-Patch 8-Qubit Walsh-Hadamard W3 Filter & Milliradian Calibration (`ibm_kingston`, `job_id=dcp785e3bgfs73e13220`)
 
 | Circuit (16,384 shots each, 16s total QPU time) | Native CZs | Weight-1 $\max\|c\|$ (unbiased energy) | Raw W2 $\max\|c\|$ | Connected $\max\|\kappa_2\|$ | Connected $\max\|\kappa_3\|$ | Parseval $H_2$ | Certified $H_\infty$ |
 | --- | ---: | --- | --- | --- | --- | ---: | ---: |
@@ -62,7 +74,7 @@ All hardware experiments ran on a connected 8-qubit degree-3 heavy-hex T-junctio
 
 ![Walsh-Hadamard Weight-3 Crosstalk Filter on ibm_kingston](ibm_weight3_filter.png)
 
-### 2. Active CZ Stress & Porter-Thomas Random Circuit Sampling (`job_id=dcp64s4s3rfc73biqjv0`)
+### 3. Active CZ Stress & Porter-Thomas Random Circuit Sampling (`ibm_kingston`, `job_id=dcp64s4s3rfc73biqjv0`)
 
 | Batched Circuit (16,384 shots each, 20s QPU time) | Native CZs | Linear XEB $F_{\text{XEB}}$ (Ideal) | TVD from Ideal | Key Result |
 | --- | ---: | --- | ---: | --- |
@@ -138,8 +150,11 @@ python run_ibm_hardware.py --backend ibm_kingston --qubits 8 --shots 16384
 # 3. IBM Quantum 4-circuit active CZ + Porter-Thomas RCS experiment
 python run_ibm_physics_experiment.py --backend ibm_kingston --shots 16384
 
-# 4. IBM Quantum 4-frame Walsh-Hadamard Weight-3 Filter + in-situ calibration
+# 4. IBM Quantum 4-frame Walsh-Hadamard Weight-3 Filter + in-situ calibration (8 qubits)
 python run_ibm_weight3_filter.py --backend ibm_kingston --shots 16384
+
+# 5. Chip-wide 40-qubit parallel Walsh-W3 spectroscopy + active spectator stress across 2 QPUs
+python run_chip_wide_spectroscopy.py --backends ibm_kingston ibm_fez --max-tiles 8 --shots 16384
 ```
 
 *(To run on IBM Quantum hardware, save your IBM Cloud Quantum Platform credentials once via `QiskitRuntimeService.save_account(channel="ibm_quantum_platform", token="...", instance="...", set_as_default=True)`.)*
@@ -151,13 +166,16 @@ python run_ibm_weight3_filter.py --backend ibm_kingston --shots 16384
 ```text
 qrng_fwht/
 ├── fwht_audit.py       # Exact O(n 2^n) FWHT, connected cumulants κ2/κ3, Clopper-Pearson H∞
+├── spectroscopy.py     # Chip-wide heavy-hex T-junction tiler & parallel Walsh-W3 spectroscopy
 ├── toeplitz_fft.py     # O(N log N) FFT Toeplitz extractor over GF(2) (Leftover Hash Lemma)
 ├── quantum_source.py   # Y-basis QRNG, Porter-Thomas RCS, Linear XEB, Aer & IBM SamplerV2
 ├── quantum_random.py   # Strict QuantumRandom(random.Random) drop-in replacement
 ├── csprng.py           # Hybrid QuantumCSPRNG (NIST HMAC-SHA256-DRBG) & SHA-256 Audit Receipts
 └── cli.py              # `qrng` CLI with atomic zero-reuse pool consumption
+experiments/
+└── chip_wide_w3/       # Reproducible ibm_kingston & ibm_fez datasets, calibration snapshots, QASM3 & figure
 tests/
-└── test_pipeline.py    # 14 unit & integration tests (FWHT, cumulants, W3 filter, DRBG, receipts, CLI)
+└── test_pipeline.py    # 15 unit & integration tests (FWHT, cumulants, W3 filter, spectroscopy, DRBG, CLI)
 ```
 
 ## License
