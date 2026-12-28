@@ -71,6 +71,13 @@ from .spectroscopy import (
     snapshot_backend_calibration,
 )
 from .toeplitz_fft import ExtractionResult, ToeplitzFFTExtractor
+from .wide_harvest import (
+    WideHarvestAuditSummary,
+    audit_and_extract_wide_shots,
+    build_multi_round_y_basis_circuit,
+    estimate_ibm_qpu_budget,
+    partition_qubits_into_blocks,
+)
 
 __all__ = [
     "ChannelHealthResult",
@@ -100,11 +107,14 @@ __all__ = [
     "SymmetricKeyBundle",
     "TJunctionTile",
     "ToeplitzFFTExtractor",
+    "WideHarvestAuditSummary",
     "WireGuardKeypairBundle",
     "analyze_chip_wide_spectroscopy",
     "append_pool_bytes_atomic",
+    "audit_and_extract_wide_shots",
     "audit_shots_fwht",
     "build_crosstalk_noise_model",
+    "build_multi_round_y_basis_circuit",
     "build_parallel_w3_spectroscopy_circuits",
     "build_rcs_circuit",
     "build_y_basis_qrng_circuit",
@@ -114,6 +124,7 @@ __all__ = [
     "consume_pool_bytes_atomic",
     "create_qeaas_http_server",
     "discover_disjoint_t_junction_tiles",
+    "estimate_ibm_qpu_budget",
     "fwht",
     "generate_audited_rsa_keypair",
     "generate_ml_kem_seed_bundle",
@@ -123,6 +134,7 @@ __all__ = [
     "generate_wireguard_keypair",
     "harvest_certified_batch",
     "hkdf_sha256",
+    "partition_qubits_into_blocks",
     "run_ml_kem_cbd_bias_audit",
     "run_rsa_batch_gcd_attack_demo",
     "run_sp800_90b_health_tests",

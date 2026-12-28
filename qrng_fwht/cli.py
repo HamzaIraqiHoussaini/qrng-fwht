@@ -44,6 +44,11 @@ from .quantum_source import (
 )
 from .server import QEaaSClient, QEaaSEngine, RefillConfig, create_qeaas_http_server
 from .toeplitz_fft import ToeplitzFFTExtractor
+from .wide_harvest import (
+    audit_and_extract_wide_shots,
+    build_multi_round_y_basis_circuit,
+    estimate_ibm_qpu_budget,
+)
 
 DEFAULT_POOL_DIR = Path.home() / ".qrng_fwht"
 DEFAULT_POOL_PATH = DEFAULT_POOL_DIR / "default.qpool.json"
@@ -62,7 +67,11 @@ def _lag1_max_abs_corr(shots: np.ndarray) -> float:
 
 def cmd_harvest(args: argparse.Namespace) -> int:
     """Harvest quantum shots, run disjoint FWHT + SP 800-90B RCT/APT audit, extract & seal receipt."""
-    qc = build_y_basis_qrng_circuit(num_qubits=args.qubits)
+    use_wide = bool(args.wide or args.qubits > 14 or args.rounds > 1)
+    if args.rounds > 1:
+        qc = build_multi_round_y_basis_circuit(num_qubits=args.qubits, rounds=args.rounds)
+    else:
+        qc = build_y_basis_qrng_circuit(num_qubits=args.qubits)
 
     if args.sim:
         noise = build_crosstalk_noise_model(
@@ -83,52 +92,80 @@ def cmd_harvest(args: argparse.Namespace) -> int:
         ibm_job_id = batch.metadata.get("job_id")
         physical_qubits = batch.metadata.get("physical_qubits")
 
-    audit_batch, extract_batch = batch.split(audit_fraction=args.audit_fraction)
-    audit_report = audit_shots_fwht(
-        audit_batch.shots,
-        alpha=1e-4,
-        confidence_delta=1e-6,
-    )
-    lag1 = _lag1_max_abs_corr(audit_batch.shots)
-
-    entropy_rate_per_bit = audit_report.certified_entropy_per_shot / float(batch.num_qubits)
-    health_report = run_sp800_90b_health_tests(
-        extract_batch.shots,
-        assumed_h_per_bit=max(0.1, min(1.0, entropy_rate_per_bit)),
-        alpha=2.0 ** -20,
-        apt_window_size=512,
-        max_failed_channel_fraction=0.10,
-    )
-
-    if not health_report.passed and not getattr(args, "allow_degraded", False):
-        print(audit_report.format_summary(), file=sys.stderr)
-        print(health_report.format_summary(), file=sys.stderr)
-        print(
-            "ERROR: Fail-closed abort — NIST SP 800-90B RCT/APT health gate rejected this quantum batch.",
-            file=sys.stderr,
+    if use_wide:
+        wide = audit_and_extract_wide_shots(
+            batch.shots,
+            num_qubits=args.qubits,
+            rounds=args.rounds,
+            block_size=args.block_size,
+            audit_fraction=args.audit_fraction,
+            security_epsilon=args.epsilon,
         )
-        return 3
+        # Representative worst-block FWHT report for receipt summary; full per-block metadata attached
+        worst_idx = int(np.argmin([r.certified_entropy_per_shot / len(b) for r, b in zip(wide.block_reports, wide.blocks)]))
+        audit_report = wide.block_reports[worst_idx]
+        health_report = wide.health_report
+        extraction = wide.extraction
+        pool_bytes = extraction.to_bytes()
+        unrolled = batch.shots.reshape(-1, args.qubits)
+        n_audit = max(1024, int(round(unrolled.shape[0] * args.audit_fraction)))
+        if n_audit >= unrolled.shape[0]:
+            n_audit = unrolled.shape[0] // 2
+        audit_shots = unrolled[:n_audit]
+        lag1 = _lag1_max_abs_corr(audit_shots)
+        num_audit_shots = int(audit_shots.shape[0])
+        num_extract_shots = int(unrolled.shape[0] - n_audit)
+        extra_meta: dict[str, object] = wide.to_metadata_dict()
+    else:
+        audit_batch, extract_batch = batch.split(audit_fraction=args.audit_fraction)
+        audit_report = audit_shots_fwht(
+            audit_batch.shots,
+            alpha=1e-4,
+            confidence_delta=1e-6,
+        )
+        lag1 = _lag1_max_abs_corr(audit_batch.shots)
 
-    # Exclude individual failed channels (if within the <=10% gating limit) before extraction.
-    healthy_cols = health_report.passed_channels if health_report.passed_channels else list(range(batch.num_qubits))
-    raw_bits = extract_batch.shots[:, healthy_cols].reshape(-1)
-    extractor = ToeplitzFFTExtractor(security_epsilon=args.epsilon)
-    extraction = extractor.extract(raw_bits, certified_entropy_rate_per_bit=entropy_rate_per_bit)
-    pool_bytes = extraction.to_bytes()
+        entropy_rate_per_bit = audit_report.certified_entropy_per_shot / float(batch.num_qubits)
+        health_report = run_sp800_90b_health_tests(
+            extract_batch.shots,
+            assumed_h_per_bit=max(0.1, min(1.0, entropy_rate_per_bit)),
+            alpha=2.0 ** -20,
+            apt_window_size=512,
+            max_failed_channel_fraction=0.10,
+        )
+
+        if not health_report.passed and not getattr(args, "allow_degraded", False):
+            print(audit_report.format_summary(), file=sys.stderr)
+            print(health_report.format_summary(), file=sys.stderr)
+            print(
+                "ERROR: Fail-closed abort — NIST SP 800-90B RCT/APT health gate rejected this quantum batch.",
+                file=sys.stderr,
+            )
+            return 3
+
+        healthy_cols = health_report.passed_channels if health_report.passed_channels else list(range(batch.num_qubits))
+        raw_bits = extract_batch.shots[:, healthy_cols].reshape(-1)
+        extractor = ToeplitzFFTExtractor(security_epsilon=args.epsilon)
+        extraction = extractor.extract(raw_bits, certified_entropy_rate_per_bit=entropy_rate_per_bit)
+        pool_bytes = extraction.to_bytes()
+        audit_shots = audit_batch.shots
+        num_audit_shots = audit_batch.num_shots
+        num_extract_shots = extract_batch.num_shots
+        extra_meta = {"sp800_90b_health_tests": health_report.to_dict()}
 
     receipt = QuantumAuditReceipt.create(
         backend_name=batch.backend_name,
         circuit_type=batch.circuit_type,
-        num_qubits=batch.num_qubits,
-        num_audit_shots=audit_batch.num_shots,
-        num_extract_shots=extract_batch.num_shots,
+        num_qubits=args.qubits,
+        num_audit_shots=num_audit_shots,
+        num_extract_shots=num_extract_shots,
         audit_report=audit_report,
         extraction=extraction,
-        audit_shots=audit_batch.shots,
+        audit_shots=audit_shots,
         ibm_job_id=ibm_job_id,
         physical_qubits=physical_qubits,
         lag1_max_abs_r=lag1,
-        extra_metadata={"sp800_90b_health_tests": health_report.to_dict()},
+        extra_metadata=extra_meta,
     )
 
     pool_path, receipt_path = save_verified_pool(
@@ -139,6 +176,12 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     )
 
     ver = receipt.verify(initial_pool_bytes=pool_bytes)
+    if use_wide:
+        print(
+            f"Wide-Chip Partitioned FWHT ({args.qubits} qubits x {args.rounds} rounds -> "
+            f"{len(extra_meta['block_sizes'])} blocks, cross-block max|r|={extra_meta['cross_block_max_abs_corr']:.4f}, "
+            f"certified rate={extra_meta['certified_entropy_rate_per_bit']:.4f} bits/bit)"
+        )
     print(audit_report.format_summary())
     print(health_report.format_summary())
     print(f"  Temporal lag-1 max|r|: {lag1:.4f}")
@@ -150,6 +193,109 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     print(f"  Saved pool           : {pool_path}")
     print(f"  Saved receipt        : {receipt_path}")
     return 0 if ver.ok else 1
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Link an IBM Quantum Platform account cleanly in one command (or check saved status)."""
+    import getpass
+    from qiskit_ibm_runtime import QiskitRuntimeService
+
+    if args.status:
+        saved = QiskitRuntimeService.saved_accounts()
+        if not saved:
+            print("No IBM Quantum account saved yet. Run `qrng setup` to link your account.")
+            return 1
+        print(f"Saved IBM Quantum accounts: {list(saved.keys())}")
+        try:
+            service = QiskitRuntimeService()
+            backends = service.backends(simulator=False, operational=True)
+            print("Operational IBM QPUs available to your account:")
+            for b in sorted(backends, key=lambda x: x.num_qubits, reverse=True):
+                try:
+                    qlen = b.status().pending_jobs
+                except Exception:
+                    qlen = "?"
+                print(f"  - {b.name:18s} ({b.num_qubits:3d} qubits, queue={qlen})")
+        except Exception as exc:
+            print(f"Account saved, but live backend check returned: {exc}")
+        return 0
+
+    token = args.token
+    instance = args.instance
+    if not token:
+        print("Link your IBM Quantum account (get your API key & CRN at https://quantum.cloud.ibm.com):")
+        token = getpass.getpass("  IBM Quantum API token : ").strip()
+    if not token:
+        print("Aborted: empty API token.", file=sys.stderr)
+        return 2
+    if instance is None and sys.stdin.isatty():
+        entered = input("  IBM Cloud CRN/instance (press Enter if default): ").strip()
+        instance = entered or None
+
+    kwargs: dict[str, object] = {
+        "channel": args.channel,
+        "token": token,
+        "overwrite": True,
+    }
+    if instance:
+        kwargs["instance"] = instance
+    QiskitRuntimeService.save_account(**kwargs)
+    print(f"Saved IBM Quantum credentials (channel={args.channel}).")
+
+    if not args.skip_verify:
+        try:
+            service = QiskitRuntimeService()
+            backends = service.backends(simulator=False, operational=True)
+            names = [f"{b.name} ({b.num_qubits}q)" for b in sorted(backends, key=lambda x: x.num_qubits, reverse=True)[:5]]
+            print(f"Verified connection! Available QPUs: {', '.join(names)}")
+        except Exception as exc:
+            print(f"Credentials saved, but live verification failed: {exc}", file=sys.stderr)
+            return 1
+
+    print("\nNext steps:")
+    print("  1. Harvest wide-chip quantum entropy: qrng harvest --wide --qubits 80 --rounds 3 --shots 32768 --audit-fraction 0.1")
+    print("  2. Start the local QEaaS dashboard  : qrng serve --auto-refill --refill-mode ibm")
+    return 0
+
+
+def cmd_budget(args: argparse.Namespace) -> int:
+    """Estimate certified quantum entropy throughput & yield for an IBM Quantum QPU time budget."""
+    std = estimate_ibm_qpu_budget(
+        qpu_minutes=args.minutes,
+        num_qubits=12,
+        rounds=1,
+        shots_per_job=16384,
+        audit_fraction=0.50,
+        certified_entropy_rate=args.entropy_rate,
+    )
+    wide = estimate_ibm_qpu_budget(
+        qpu_minutes=args.minutes,
+        num_qubits=args.qubits,
+        rounds=args.rounds,
+        shots_per_job=args.shots,
+        audit_fraction=args.audit_fraction,
+        certified_entropy_rate=args.entropy_rate,
+    )
+    if args.json:
+        print(json.dumps({"standard_12q": std, "wide_optimized": wide}, indent=2))
+        return 0
+
+    print(f"IBM Quantum Entropy Yield Estimator ({args.minutes:g} QPU minutes = {int(args.minutes * 60)} QPU seconds)")
+    print("=" * 78)
+    for label, row in [
+        ("Baseline (12q x 1 round, 16k shots, 50% audit)", std),
+        (f"Wide-Chip ({row_q}q x {args.rounds} rounds, {args.shots:,} shots, {int(args.audit_fraction*100)}% audit)" if (row_q := args.qubits) else "", wide),
+    ]:
+        print(f"\n  {label}")
+        print(f"    Throughput              : {row['certified_bits_per_qpu_sec']:,} certified bits / QPU-sec")
+        print(f"    Est. QPU time / job     : ~{row['est_qpu_sec_per_job']} s ({row['jobs_in_budget']} jobs in {args.minutes:g} min)")
+        print(f"    Total certified entropy : {row['total_certified_bits']:,} bits ({row['total_certified_megabytes']} MiB)")
+        print(f"    Fresh 256-bit RBG3 seeds: {row['fresh_256bit_rbg3_reseeds']:,} reseeds")
+        print(f"    RBG3 CSPRNG capacity    : {row['rbg3_csprng_output_gb_at_64kb_reseed']:,} GiB (reseeding every 64 KiB)")
+        print(f"    Pure-quantum RSA-4096   : {row['pure_quantum_rsa4096_keys_no_expansion']:,} keys (zero expansion)")
+    speedup = wide["certified_bits_per_qpu_sec"] / max(1, std["certified_bits_per_qpu_sec"])
+    print(f"\n  Wide-chip throughput gain : {speedup:.1f}x more certified quantum bits per QPU-second")
+    return 0
 
 
 def _resolve_pool_and_receipt(target: Path) -> tuple[Path | None, Path]:
@@ -784,14 +930,37 @@ def build_parser() -> argparse.ArgumentParser:
     h = sub.add_parser("harvest", help="Harvest quantum shots, audit crosstalk & SP 800-90B health, extract pool.")
     h.add_argument("--sim", action="store_true", help="Use local Qiskit Aer simulator instead of IBM hardware.")
     h.add_argument("--backend", type=str, default="ibm_kingston", help="IBM Quantum backend name.")
-    h.add_argument("--qubits", type=int, default=8, help="Number of qubits (default: 8).")
+    h.add_argument("--qubits", type=int, default=8, help="Number of qubits (default: 8; up to 120 with --wide).")
     h.add_argument("--shots", type=int, default=16384, help="Total shots (split disjointly into audit & extract).")
-    h.add_argument("--audit-fraction", type=float, default=0.5, help="Fraction of shots used strictly for audit.")
+    h.add_argument("--wide", action="store_true", help="Enable chip-wide partitioned FWHT ('Subsets Within Sets') for high throughput.")
+    h.add_argument("--block-size", type=int, default=8, help="FWHT subset block size for --wide mode (default: 8).")
+    h.add_argument("--rounds", type=int, default=1, help="Mid-circuit [SX, Measure, Reset] rounds per shot (1..8, multiplies bits/QPU-sec).")
+    h.add_argument("--audit-fraction", type=float, default=0.5, help="Fraction of shots used strictly for audit (e.g. 0.1 for 100k shots).")
     h.add_argument("--epsilon", type=float, default=2.0 ** -64, help="Leftover Hash security target.")
     h.add_argument("--allow-degraded", action="store_true", help="Proceed even if SP 800-90B health gate fails.")
     h.add_argument("--out", type=Path, default=DEFAULT_POOL_PATH, help="Output .qpool.json path.")
     h.add_argument("--receipt", type=Path, default=None, help="Optional explicit .qreceipt.json path.")
     h.set_defaults(func=cmd_harvest)
+
+    # setup (1-command IBM Quantum account linker)
+    st_cmd = sub.add_parser("setup", help="Link your IBM Quantum Platform account or check available QPUs.")
+    st_cmd.add_argument("--token", type=str, default=None, help="IBM Quantum API token (prompted securely if omitted).")
+    st_cmd.add_argument("--instance", type=str, default=None, help="Optional IBM Cloud CRN / instance.")
+    st_cmd.add_argument("--channel", type=str, default="ibm_quantum_platform", help="IBM Quantum channel (default: ibm_quantum_platform).")
+    st_cmd.add_argument("--status", action="store_true", help="Check saved credentials and list operational QPUs.")
+    st_cmd.add_argument("--skip-verify", action="store_true", help="Save credentials without contacting IBM Quantum.")
+    st_cmd.set_defaults(func=cmd_setup)
+
+    # budget (IBM QPU 10-minute yield & throughput estimator)
+    bdg = sub.add_parser("budget", help="Estimate certified bits/QPU-sec and total yield for a QPU time budget (e.g. 10 free min).")
+    bdg.add_argument("--minutes", type=float, default=10.0, help="QPU execution minutes (default: 10.0 = IBM Open Plan free tier).")
+    bdg.add_argument("--qubits", type=int, default=120, help="Parallel physical qubits in wide mode (default: 120).")
+    bdg.add_argument("--rounds", type=int, default=3, help="Mid-circuit reset rounds per shot (default: 3).")
+    bdg.add_argument("--shots", type=int, default=100000, help="Shots per QPU job (default: 100000).")
+    bdg.add_argument("--audit-fraction", type=float, default=0.10, help="Audit split fraction (default: 0.10).")
+    bdg.add_argument("--entropy-rate", type=float, default=0.75, help="Assumed certified entropy bits/raw bit (default: 0.75).")
+    bdg.add_argument("--json", action="store_true")
+    bdg.set_defaults(func=cmd_budget)
 
     # verify
     v = sub.add_parser("verify", help="Verify SHA-256 integrity and cryptographic bounds of a receipt/pool.")

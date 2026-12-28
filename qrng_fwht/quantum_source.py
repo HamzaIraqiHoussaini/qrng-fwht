@@ -241,7 +241,8 @@ def sample_aer(
         run_kwargs["seed_simulator"] = seed_simulator
     result = sim.run(compiled, **run_kwargs).result()
     memory = result.get_memory(compiled)
-    shots = _bitstrings_to_matrix(memory, qc.num_qubits)
+    num_bits = qc.num_clbits if qc.num_clbits > 0 else qc.num_qubits
+    shots = _bitstrings_to_matrix(memory, num_bits)
     return QuantumShotBatch(
         shots=shots,
         backend_name="aer_simulator" + ("_noisy" if noise_model is not None else "_ideal"),
@@ -285,7 +286,8 @@ def sample_ibm_hardware(
     creg_name = next(iter(pub_result.data.keys()))
     bit_array = getattr(pub_result.data, creg_name)
     bitstrings = bit_array.get_bitstrings()
-    shots = _bitstrings_to_matrix(bitstrings, qc.num_qubits)
+    num_bits = qc.num_clbits if qc.num_clbits > 0 else qc.num_qubits
+    shots = _bitstrings_to_matrix(bitstrings, num_bits)
 
     return QuantumShotBatch(
         shots=shots,

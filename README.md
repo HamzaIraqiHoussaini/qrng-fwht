@@ -202,7 +202,29 @@ qrng dp gaussian        --server http://127.0.0.1:8742 --value 1420 --sensitivit
 qrng crypto-lab         --server http://127.0.0.1:8742     # RSA Batch-GCD attack + ML-KEM CBD_2 bias audit
 ```
 
-See runnable client examples in [`examples/python_app.py`](examples/python_app.py) and [`examples/node_client.mjs`](examples/node_client.mjs).
+See runnable production client examples in:
+- [`examples/python_app.py`](examples/python_app.py) — auto-reseeding `QuantumCSPRNG`, WireGuard & Differential Privacy
+- [`examples/go_rsa_client.go`](examples/go_rsa_client.go) — plugs `qrng serve` directly into Go's constant-time `crypto/rsa.GenerateKey(qrngReader, 4096)` via `io.Reader`
+- [`examples/openssl_quantum_rsa.sh`](examples/openssl_quantum_rsa.sh) — seeds OpenSSL's constant-time C `genpkey` RSA-4096 from `/v1/seed`
+- [`examples/node_client.mjs`](examples/node_client.mjs) — zero-dependency Node.js (`fetch`) client
+
+### Developer 3-Command Quickstart (`pip` + IBM Quantum)
+
+```bash
+# 1. Install directly from GitHub via pip
+pip install "git+https://github.com/HamzaIraqiHoussaini/qrng-fwht.git"
+
+# 2. Link your free IBM Quantum Platform account (interactive, hides token)
+qrng setup
+
+# 3. Harvest wide-chip parallel quantum entropy (up to 120 qubits x 3 reset rounds) & boot the live UI
+qrng harvest --wide --qubits 80 --rounds 3 --shots 32768 --audit-fraction 0.1 --backend ibm_kingston
+qrng serve --auto-refill --refill-mode ibm
+# -> Open http://127.0.0.1:8742/ or plug Go / OpenSSL / Python / Node.js into http://127.0.0.1:8742
+
+# Check your 10-minute free IBM Open Plan throughput & yield estimate:
+qrng budget --minutes 10
+```
 
 ---
 

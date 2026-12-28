@@ -814,4 +814,57 @@ def test_audited_rsa_ml_kem_and_crypto_attack_lab(tmp_path) -> None:
     assert abs(cbd_res["qrng_fwht_audited_stream"]["mean"]) < 0.08
 
 
+def test_wide_chip_partitioned_fwht_multi_round_and_budget(tmp_path) -> None:
+    """Wide-chip partitioned FWHT audits 24 qubits x 2 rounds, catches cross-block crosstalk, and CLI budget works."""
+    from qrng_fwht.cli import main as cli_main
+    from qrng_fwht.wide_harvest import (
+        audit_and_extract_wide_shots,
+        build_multi_round_y_basis_circuit,
+        estimate_ibm_qpu_budget,
+    )
+
+    # 1. Multi-round circuit produces num_qubits * rounds classical bits per shot
+    qc = build_multi_round_y_basis_circuit(num_qubits=6, rounds=2)
+    assert qc.num_qubits == 6 and qc.num_clbits == 12
+    batch = sample_aer(qc, num_shots=2048, noise_model=None, seed_simulator=77)
+    wide_clean = audit_and_extract_wide_shots(
+        batch.shots,
+        num_qubits=6,
+        rounds=2,
+        block_size=3,
+        audit_fraction=0.25,
+    )
+    assert len(wide_clean.blocks) == 2
+    assert wide_clean.health_report.passed is True
+    assert wide_clean.cross_block_flagged_pairs == 0
+    assert wide_clean.extraction.extracted_bits_produced > 12_000
+
+    # 2. Cross-block pairwise crosstalk injection across 24 qubits (3 x 8-qubit subsets) is detected & penalized!
+    rng_np = np.random.default_rng(101)
+    shots_24 = rng_np.integers(0, 2, size=(6000, 24), dtype=np.uint8)
+    # Inject strong cross-block correlation between q[0] (block 0) and q[15] (block 1): agree 80% of the time
+    flip = rng_np.random(6000) < 0.20
+    shots_24[:, 15] = shots_24[:, 0] ^ flip.astype(np.uint8)
+    wide_xtalk = audit_and_extract_wide_shots(
+        shots_24,
+        num_qubits=24,
+        rounds=1,
+        block_size=8,
+        audit_fraction=0.3,
+    )
+    assert len(wide_xtalk.blocks) == 3
+    assert wide_xtalk.cross_block_flagged_pairs >= 1
+    assert wide_xtalk.cross_block_max_abs_corr > 0.45
+    assert wide_xtalk.cross_block_entropy_penalty_per_bit > 0.0
+
+    # 3. CLI `qrng harvest --sim --wide --rounds 2` + `qrng budget`
+    out_pool = tmp_path / "wide.qpool.json"
+    assert cli_main(["harvest", "--sim", "--wide", "--qubits", "8", "--rounds", "2", "--shots", "2048", "--audit-fraction", "0.25", "--out", str(out_pool)]) == 0
+    assert out_pool.exists()
+    est = estimate_ibm_qpu_budget(qpu_minutes=10.0, num_qubits=120, rounds=3, shots_per_job=100_000)
+    assert est["total_certified_megabytes"] > 20.0
+    assert cli_main(["budget", "--minutes", "10"]) == 0
+
+
+
 
