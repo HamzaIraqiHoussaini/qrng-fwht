@@ -24,6 +24,8 @@ An end-to-end **Quantum True Random Number Generator (QRNG)**, **Fast Walsh-Hada
 | **Stuck / degraded hardware channel** | Silent biased output | **Fail-closed** — SP 800-90B RCT/APT auto-drops degraded qubits (79/80 pass on `ibm_kingston`) & returns `HTTP 503` if pool empties |
 | **Audit / compliance provenance** | "Trust the black box" | **Verifiable** — SHA-256 hardware receipts + Ed25519 hash-chained `/v1/ledger` + `.keyreceipt.json` (public fingerprints only) |
 
+![Classical PRNG vs Raw QPU vs qrng-fwht Comparison](docs/figures/classical_vs_quantum_rng.png)
+
 ### 5 Practical Cybersecurity Workflows (Copy-Paste)
 
 1. **Generate Quantum-Seeded RSA-4096 Keys with Constant-Time OpenSSL / Go / Rust / C**
@@ -324,7 +326,8 @@ examples/
 ├── openssl_quantum_rsa.sh # OpenSSL 3 constant-time RSA-4096 seeded via /v1/seed (umask 077 + scrub)
 └── node_client.mjs     # Zero-dependency Node.js client (native fetch)
 docs/figures/
-└── qrng_fwht_fig1.png  # 5-panel publication overview figure (architecture, W3/W1, scaling, ML-KEM)
+├── qrng_fwht_fig1.png  # 5-panel publication overview figure (architecture, W3/W1, scaling, ML-KEM)
+└── classical_vs_quantum_rng.png # Live MT19937 crack, RSA/ML-KEM breakdown & 64x64 bitfield comparison
 Dockerfile              # Hardened non-root containerized fail-closed QEaaS daemon
 docker-compose.yml      # One-command local / sidecar deployment
 experiments/
